@@ -1,0 +1,44 @@
+Abstract
+
+Machine Learning Compilers are regularly used for computer vision models to increase performance by applying numerical shortcuts or alternative convolutional algorithms. It is assumed that the changes to the effect on the model's behavior are minimal. For this project, we want to build a custom vision compiler that takes ONNX vision models and applies these approximations to individual layers and operation types. We then compare original and approximated models on both clean and corrupted images that include noise, low contrast or blur to measure speedup and if the gap between them grows when the inputs are degraded. The result is a map of which approximations are safe and under which image conditions.
+
+
+Problem Statement and Motivation
+
+Computer vision compilers apply numerical shortcuts, such as reduced precision, alternative convolutional algorithms and reordered arithmetic in order to increase inference speed. These shortcuts usually only have a small negative influence on the resulting model and this is what we want to check. Which compiler numerical approximations can be applied to a vision model without significantly changing its behavior and what is the trade-off between the speed they provide and the accuracy they cost? More concretely: 
+- How much speed do these approximations buy?
+- How much accuracy are we losing?
+- How big is the gap between compiled and normal model on noisy and clean images?
+
+
+Methodology
+
+We use a pretrained ResNet-50 model without retraining. We build a custom compiler that takes ONNX models as input, represents them in our own graph representation, applies approximation passes and generates LLVM IR which LLVM compiles for a set target architecture (for now Apple Silicon CPU). These passes can include reduced precision computation, relaxed floating point rules or alternative, less accurate convolution algorithms. 
+
+Before applying any approximations, we verify that our compiler's non-optimized output matches PyTorch and ONNX runtime on the same images. This needs to be done so that the differences measured later can be attributed to the approximations and not compiler errors. 
+
+For this, we will use the following evaluation methods: 
+- Top-1/Top-5 accuracy against ground truth.
+- Prediction flip rate (meaning the share of images whose top prediction differs from the original model's).
+- Change in accuracy gap between original and approximated model from clean to corrupted images
+- Inference time relative to our non-approximated model baseline.
+
+The tools are: Python/C++ for the compiler, LLVM, ONNX library, ONNX runtime and PyTorch as reference. 
+
+
+Datasets
+
+ImageNet (ILSVRC 2012) as a clean baseline. We will use a subset with an equal distribution of the classes if the compute doesn't allow for the entire dataset.
+
+ImageNet-C as the corrupted counterpart. Every corrupted image has a clean version with the same label. We use a subset of corruption types and two severity levels.
+
+Project Plan
+
+Week 1-2: Literature review. Start core operation implementation.
+Week 3-4: Finish core operation implementation. Verify against PyTorch and ONNX runtime. 
+Week 5-6: Implement approximation passes for ResNet50. 
+Week 7-8: Run full experiments.
+
+Expected Outcomes
+
+We want two things: A compiler for ONNX vision models with selectively applicable approximations passes that generates LLVM IR and benchmark results showing the approximations' effects on accuracy, prediction stability and speed on clean and corrupted images. This will include a final report, poster and the source code. 
