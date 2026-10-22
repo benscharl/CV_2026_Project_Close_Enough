@@ -1,3 +1,5 @@
+#include "createCustomIR.hpp"
+
 #include <onnx/checker.h>
 #include <onnx/shape_inference/implementation.h>
 
@@ -12,7 +14,14 @@
 #include "layerTypes.hpp"
 #include "onnx/onnx-ml.pb.h"
 
-WindowAttr extractWindowValues(const onnx::NodeProto& node) {
+void OnnxImporter::importOnnxModel(const std::string& modelPath) {
+    importModelFromPath(modelPath);
+    tensors_ = mapTensorId();
+    std::vector<Node> nodes = extractNodes();
+    std::cout << "test";
+}
+
+WindowAttr OnnxImporter::extractWindowValues(const onnx::NodeProto& node) {
     WindowAttr window{1, 1, 0, 1};
     for (const onnx::AttributeProto& attr : node.attribute()) {
         const std::string& attrName = attr.name();
@@ -30,7 +39,8 @@ WindowAttr extractWindowValues(const onnx::NodeProto& node) {
     return window;
 }
 
-int extractIValue(const std::string& valueName, const onnx::NodeProto& node) {
+int OnnxImporter::extractIValue(const std::string& valueName,
+                                const onnx::NodeProto& node) {
     for (const onnx::AttributeProto& attr : node.attribute()) {
         const std::string& attrName = attr.name();
         if (attrName == valueName) return attr.i();
@@ -40,25 +50,23 @@ int extractIValue(const std::string& valueName, const onnx::NodeProto& node) {
                              node.name());
 }
 
-std::unordered_map<std::string, TensorId> mapTensorId(
-    const onnx::GraphProto& graph) {
+std::unordered_map<std::string, TensorId> OnnxImporter::mapTensorId() {
     std::unordered_map<std::string, TensorId> tensors;
-    for (const auto& in : graph.input()) {
+    for (const auto& in : graph_.input()) {
         tensors.try_emplace(in.name(), static_cast<TensorId>(tensors.size()));
     }
-    for (const auto& init : graph.initializer()) {
+    for (const auto& init : graph_.initializer()) {
         tensors.try_emplace(init.name(), static_cast<TensorId>(tensors.size()));
     }
 
     return tensors;
 }
 
-void parseInputOutput(const onnx::NodeProto& node, Node& irNode,
-                      std::unordered_map<std::string, TensorId>& tensors) {
+void OnnxImporter::parseInputOutput(const onnx::NodeProto& node, Node& irNode) {
     for (const auto& name : node.input()) {
         if (name.empty()) continue;
-        auto it = tensors.find(name);
-        if (it == tensors.end()) {
+        auto it = tensors_.find(name);
+        if (it == tensors_.end()) {
             throw std::runtime_error(name + " couldn't be found (input if " +
                                      node.name() + ")");
         }
@@ -67,7 +75,7 @@ void parseInputOutput(const onnx::NodeProto& node, Node& irNode,
     for (const auto& name : node.output()) {
         if (name.empty()) continue;
         auto [it, inserted] =
-            tensors.try_emplace(name, static_cast<TensorId>(tensors.size()));
+            tensors_.try_emplace(name, static_cast<TensorId>(tensors_.size()));
         if (!inserted) {
             throw std::runtime_error(name + " was produced twice");
         }
@@ -75,23 +83,21 @@ void parseInputOutput(const onnx::NodeProto& node, Node& irNode,
     }
 }
 
-void scanOnnx(const std::string& modelPath) {
+void OnnxImporter::importModelFromPath(const std::string& modelPath) {
     onnx::ModelProto model;
     std::ifstream in(modelPath, std::ios::binary);
-
     if (!model.ParseFromIstream(&in)) {
-        std::cerr << "ONNX file couldnt be loaded" << std::endl;
-        return;
+        throw std::runtime_error("ONNX model couldn't be loaded at " +
+                                 modelPath);
     }
-
     onnx::checker::check_model(modelPath);
     onnx::shape_inference::InferShapes(model);
+    graph_ = model.graph();
+}
 
-    const onnx::GraphProto& graph = model.graph();
-    std::unordered_map<std::string, TensorId> tensors = mapTensorId(graph);
+std::vector<Node> OnnxImporter::extractNodes() {
     std::vector<Node> nodes;
-
-    for (const onnx::NodeProto& node : graph.node()) {
+    for (const onnx::NodeProto& node : graph_.node()) {
         Node irNode;
         const std::string& nodeType = node.op_type();
         if (nodeType == "Conv") {
@@ -136,31 +142,35 @@ void scanOnnx(const std::string& modelPath) {
             throw std::runtime_error("Unsupported op: " + nodeType + " (" +
                                      node.name() + ")");
         }
-        parseInputOutput(node, irNode, tensors);
+        irNode.name = node.name();
+        parseInputOutput(node, irNode);
         nodes.push_back(std::move(irNode));
-
-        std::cout << node.op_type() << "(" << node.name() << ")\n";
-        std::cout << " inputs:";
-        for (const auto& inName : node.input()) std::cout << inName << ", ";
-        std::cout << " outputs:";
-        for (const auto& outName : node.output())
-            std::cout << " " << outName << std::endl;
-
-        std::cout << " Attributes: [";
-        for (const auto& attr : node.attribute()) {
-            std::cout << attr.name();
-            std::cout << "normal int: " << attr.i();
-            std::cout << " ints: ";
-            for (const auto& ints : attr.ints()) std::cout << ints << ", ";
-            std::cout << "floats: ";
-            for (const auto& floats : attr.floats())
-                std::cout << floats << ", ";
-            std::cout << "strings: ";
-            for (const auto& strings : attr.strings())
-                std::cout << strings << ", ";
-        }
-        std::cout << "]\n";
     }
 
-    std::cout << "test";
+    return nodes;
 }
+
+// void scanOnnx(const std::string& modelPath) {
+//     std::cout << node.op_type() << "(" << node.name() << ")\n";
+//     std::cout << " inputs:";
+//     for (const auto& inName : node.input()) std::cout << inName << ", ";
+//     std::cout << " outputs:";
+//     for (const auto& outName : node.output())
+//         std::cout << " " << outName << std::endl;
+
+//     std::cout << " Attributes: [";
+//     for (const auto& attr : node.attribute()) {
+//         std::cout << attr.name();
+//         std::cout << "normal int: " << attr.i();
+//         std::cout << " ints: ";
+//         for (const auto& ints : attr.ints()) std::cout << ints << ", ";
+//         std::cout << "floats: ";
+//         for (const auto& floats : attr.floats()) std::cout << floats << ", ";
+//         std::cout << "strings: ";
+//         for (const auto& strings : attr.strings()) std::cout << strings << ",
+//         ";
+//     }
+//     std::cout << "]\n";
+
+//     std::cout << "test";
+// }

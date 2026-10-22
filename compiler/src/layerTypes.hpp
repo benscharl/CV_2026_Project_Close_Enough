@@ -50,6 +50,7 @@ enum class OpKind {
 
 struct Node {
     OpKind kind;
+    std::string name;
     std::vector<TensorId> inputs;
     std::vector<TensorId> outputs;
 

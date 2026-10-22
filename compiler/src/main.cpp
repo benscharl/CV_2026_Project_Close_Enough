@@ -7,7 +7,8 @@
 int main(int argc, char** argv) {
     const std::string filePath = argv[1];
 
-    scanOnnx(filePath);
+    OnnxImporter importer;
+    importer.importOnnxModel(filePath);
 
     return 0;
 }
