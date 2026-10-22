@@ -1,5 +1,8 @@
-#include <vector>
+#pragma once
 
+#include <unordered_map>
+#include <variant>
+#include <vector>
 
 struct WindowAttr {
     int dilations;
@@ -25,8 +28,18 @@ struct GemmAttr {
     int transB;
 };
 
+using TensorId = int;
+enum class DType { F16, F32, F64, I64 };
+
+struct TensorInfo {
+    std::string name;
+    int dims;
+    std::vector<int> shape;
+    std::vector<float> values;
+};
+
 enum class OpKind {
-    Conv, 
+    Conv,
     Relu,
     Add,
     MaxPool,
@@ -37,6 +50,8 @@ enum class OpKind {
 
 struct Node {
     OpKind kind;
-    std::vector<int> inputs;
-    std::vector<int> outputs;
+    std::vector<TensorId> inputs;
+    std::vector<TensorId> outputs;
+
+    std::variant<std::monostate, ConvAttr, PoolAttr, GemmAttr> attrs;
 };
