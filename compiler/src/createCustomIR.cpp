@@ -3,6 +3,8 @@
 #include <onnx/checker.h>
 #include <onnx/shape_inference/implementation.h>
 
+#include <cstddef>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -17,11 +19,20 @@
 void OnnxImporter::importOnnxModel(const std::string& modelPath) {
     importModelFromPath(modelPath);
     tensors_ = mapTensorId();
-    std::vector<Node> nodes = extractNodes();
-    std::cout << "test";
+    ir_.nodes = extractNodes();
+    ir_.graph_inputs = ir_.nodes.begin()->inputs;
+    ir_.graph_outputs = ir_.nodes.back().outputs;
+    std::vector<std::byte> testValues = ir_.tensors[58].values;
+
+    std::vector<double> testRes(testValues.size() / sizeof(double));
+    std::memcpy(testRes.data(), testValues.data(), testValues.size());
+    std::cout << "hello";
 }
 
 WindowAttr OnnxImporter::extractWindowValues(const onnx::NodeProto& node) {
+    /*
+    Extracts the window attributes of every Conv and Pool node.
+    */
     WindowAttr window{1, 1, 0, 1};
     for (const onnx::AttributeProto& attr : node.attribute()) {
         const std::string& attrName = attr.name();
@@ -41,6 +52,10 @@ WindowAttr OnnxImporter::extractWindowValues(const onnx::NodeProto& node) {
 
 int OnnxImporter::extractIValue(const std::string& valueName,
                                 const onnx::NodeProto& node) {
+    /*
+    Extracts singular integer values that are sometimes used in the ONNX graph
+    to denote the group a node belongs to.
+    */
     for (const onnx::AttributeProto& attr : node.attribute()) {
         const std::string& attrName = attr.name();
         if (attrName == valueName) return attr.i();
@@ -51,18 +66,78 @@ int OnnxImporter::extractIValue(const std::string& valueName,
 }
 
 std::unordered_map<std::string, TensorId> OnnxImporter::mapTensorId() {
+    /*
+    Maps every tensor with an ID. The values stored in each tensor is also
+    extracted and stored in TensorInfo. Since tensors can be represented with
+    different types, the tensor values are encoded with std::byte and decoded
+    using dtype once their values are needed.
+    */
     std::unordered_map<std::string, TensorId> tensors;
     for (const auto& in : graph_.input()) {
-        tensors.try_emplace(in.name(), static_cast<TensorId>(tensors.size()));
+        auto [it, inserted] = tensors.try_emplace(
+            in.name(), static_cast<TensorId>(tensors.size()));
+
+        if (inserted) {
+            ir_.tensors.push_back(
+                {in.name(),
+                 getTypeFromOnnx(in.type().tensor_type().elem_type()),
+                 0,
+                 {},
+                 {}});
+        }
     }
     for (const auto& init : graph_.initializer()) {
-        tensors.try_emplace(init.name(), static_cast<TensorId>(tensors.size()));
+        size_t idx = tensors.size();
+        auto [it, inserted] =
+            tensors.try_emplace(init.name(), static_cast<TensorId>(idx));
+
+        std::vector<int> shape;
+        for (const auto& s : init.dims()) shape.push_back(static_cast<int>(s));
+        DType dtype = getTypeFromOnnx(init.data_type());
+        std::vector<std::byte> values;
+        if (!init.raw_data().empty()) {
+            const std::string& raw = init.raw_data();
+            values.resize(raw.size());
+            std::memcpy(values.data(), raw.data(), values.size());
+        } else {
+            switch (dtype) {
+                case DType::F32: {
+                    const auto& src = init.float_data();
+                    copyBytes(values, src);
+                    break;
+                }
+                case DType::F64: {
+                    const auto& src = init.double_data();
+                    copyBytes(values, src);
+                    break;
+                }
+                case DType::I64: {
+                    const auto& src = init.int64_data();
+                    copyBytes(values, src);
+                    break;
+                }
+            }
+        }
+
+        TensorInfo info = {init.name(), dtype, init.dims().size(),
+                           std::move(shape), std::move(values)};
+
+        if (inserted) {
+            ir_.tensors.push_back(std::move(info));
+        } else {
+            ir_.tensors[it->second] = std::move(info);
+        }
     }
 
     return tensors;
 }
 
 void OnnxImporter::parseInputOutput(const onnx::NodeProto& node, Node& irNode) {
+    /*
+    Every node has input and output tensors. Each tensor is given an ID and
+    stored along with its name, resulting in every node knowing what its input
+    and output tensors are.
+     */
     for (const auto& name : node.input()) {
         if (name.empty()) continue;
         auto it = tensors_.find(name);
@@ -96,6 +171,10 @@ void OnnxImporter::importModelFromPath(const std::string& modelPath) {
 }
 
 std::vector<Node> OnnxImporter::extractNodes() {
+    /*
+    Walks through the ONNX graph and analyze every node. It extracts the
+    attributes of each node and converts them to the custom Node IR.
+     */
     std::vector<Node> nodes;
     for (const onnx::NodeProto& node : graph_.node()) {
         Node irNode;
@@ -165,9 +244,9 @@ std::vector<Node> OnnxImporter::extractNodes() {
 //         std::cout << " ints: ";
 //         for (const auto& ints : attr.ints()) std::cout << ints << ", ";
 //         std::cout << "floats: ";
-//         for (const auto& floats : attr.floats()) std::cout << floats << ", ";
-//         std::cout << "strings: ";
-//         for (const auto& strings : attr.strings()) std::cout << strings << ",
+//         for (const auto& floats : attr.floats()) std::cout << floats <<
+//         ", "; std::cout << "strings: "; for (const auto& strings :
+//         attr.strings()) std::cout << strings << ",
 //         ";
 //     }
 //     std::cout << "]\n";
