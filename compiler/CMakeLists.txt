@@ -21,5 +21,10 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(onnx)
 
-add_executable(ai_compiler src/main.cpp)
+file(GLOB_RECURSE AI_COMPILER_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
+)
+
+add_executable(ai_compiler ${AI_COMPILER_SOURCES})
+target_include_directories(ai_compiler PRIVATE src)
 target_link_libraries(ai_compiler PRIVATE onnx onnx_proto)
