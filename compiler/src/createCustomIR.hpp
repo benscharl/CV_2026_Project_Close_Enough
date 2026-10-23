@@ -15,9 +15,11 @@ class OnnxImporter {
    private:
     onnx::GraphProto graph_;
     IR ir_;
-    std::unordered_map<std::string, TensorId> tensors_;
+    std::unordered_map<std::string, TensorId> tensorMap_;
+    std::unordered_map<std::string, const onnx::ValueInfoProto*>
+    buildValueInfoLookup();
 
-    std::unordered_map<std::string, TensorId> mapTensorId();
+    void mapTensorId();
     std::vector<Node> extractNodes();
 
     WindowAttr extractWindowValues(const onnx::NodeProto& node);

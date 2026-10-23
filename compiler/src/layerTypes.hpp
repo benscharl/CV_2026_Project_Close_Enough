@@ -34,6 +34,17 @@ struct GemmAttr {
 using TensorId = int;
 enum class DType { F32, F64, I64 };
 
+inline std::string DTypeToString(DType type) {
+    switch (type) {
+        case DType::F32:
+            return "f32";
+        case DType::F64:
+            return "f64";
+        case DType::I64:
+            return "i64";
+    }
+}
+
 inline DType getTypeFromOnnx(int t) {
     switch (t) {
         case onnx::TensorProto::INT64:
@@ -65,6 +76,27 @@ enum class OpKind {
     Gemm,
 };
 
+inline std::string opKindToString(OpKind kind) {
+    switch (kind) {
+        case OpKind::Conv:
+            return "Conv";
+        case OpKind::Relu:
+            return "Relu";
+        case OpKind::Add:
+            return "Add";
+        case OpKind::MaxPool:
+            return "MaxPool";
+        case OpKind::ReduceMean:
+            return "ReduceMean";
+        case OpKind::Reshape:
+            return "Reshape";
+        case OpKind::Gemm:
+            return "Gemm";
+        default:
+            return "Unknown";
+    }
+};
+
 struct Node {
     OpKind kind;
     std::string name;
@@ -74,7 +106,22 @@ struct Node {
     std::variant<std::monostate, ConvAttr, PoolAttr, GemmAttr> attrs;
 };
 
+struct IROverview {
+    int conv = 0;
+    int relu = 0;
+    int add = 0;
+    int maxPool = 0;
+    int gemm = 0;
+    int reduceMean = 0;
+    int reshape = 0;
+
+    int nodes() {
+        return conv + relu + add + maxPool + gemm + reduceMean + reshape;
+    }
+};
+
 struct IR {
+    IROverview overview;
     std::vector<Node> nodes;
     std::vector<TensorInfo> tensors;
     std::vector<TensorId> graph_inputs;

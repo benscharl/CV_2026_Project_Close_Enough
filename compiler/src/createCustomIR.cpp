@@ -13,83 +13,61 @@
 #include <utility>
 #include <vector>
 
+#include "irPrinter.hpp"
 #include "layerTypes.hpp"
 #include "onnx/onnx-ml.pb.h"
 
 void OnnxImporter::importOnnxModel(const std::string& modelPath) {
     importModelFromPath(modelPath);
-    tensors_ = mapTensorId();
+    mapTensorId();
+
     ir_.nodes = extractNodes();
     ir_.graph_inputs = ir_.nodes.begin()->inputs;
     ir_.graph_outputs = ir_.nodes.back().outputs;
     std::vector<std::byte> testValues = ir_.tensors[58].values;
 
-    std::vector<double> testRes(testValues.size() / sizeof(double));
+    std::vector<float> testRes(testValues.size() / sizeof(float));
     std::memcpy(testRes.data(), testValues.data(), testValues.size());
-    std::cout << "hello";
-}
 
-WindowAttr OnnxImporter::extractWindowValues(const onnx::NodeProto& node) {
-    /*
-    Extracts the window attributes of every Conv and Pool node.
-    */
-    WindowAttr window{1, 1, 0, 1};
-    for (const onnx::AttributeProto& attr : node.attribute()) {
-        const std::string& attrName = attr.name();
-        if (attrName == "pads") {
-            window.pads = attr.ints(0);
-        } else if (attrName == "kernel_shape") {
-            window.kernelShape = attr.ints(0);
-        } else if (attrName == "strides") {
-            window.strides = attr.ints(0);
-        } else if (attrName == "dilations") {
-            window.dilations = attr.ints(0);
-        }
+    IRPrinter printer(ir_);
+    printer.printOverview();
+
+    for (int i = 0; i < ir_.nodes.size(); i++) {
+        printer.printNodeInfo(i, ir_.nodes[i]);
     }
-
-    return window;
+    std::cout << "";
 }
 
-int OnnxImporter::extractIValue(const std::string& valueName,
-                                const onnx::NodeProto& node) {
+void OnnxImporter::mapTensorId() {
     /*
-    Extracts singular integer values that are sometimes used in the ONNX graph
-    to denote the group a node belongs to.
-    */
-    for (const onnx::AttributeProto& attr : node.attribute()) {
-        const std::string& attrName = attr.name();
-        if (attrName == valueName) return attr.i();
-    }
-
-    throw std::runtime_error(valueName + " couldn't be found in " +
-                             node.name());
-}
-
-std::unordered_map<std::string, TensorId> OnnxImporter::mapTensorId() {
-    /*
-    Maps every tensor with an ID. The values stored in each tensor is also
+    Maps every tensor with an ID. The values stored in each tensor are also
     extracted and stored in TensorInfo. Since tensors can be represented with
     different types, the tensor values are encoded with std::byte and decoded
-    using dtype once their values are needed.
+    using their dtype once their values are needed.
     */
-    std::unordered_map<std::string, TensorId> tensors;
     for (const auto& in : graph_.input()) {
-        auto [it, inserted] = tensors.try_emplace(
-            in.name(), static_cast<TensorId>(tensors.size()));
+        auto [it, inserted] = tensorMap_.try_emplace(
+            in.name(), static_cast<TensorId>(tensorMap_.size()));
 
         if (inserted) {
+            std::vector<int> shape;
+            for (const auto& s : in.type().tensor_type().shape().dim()) {
+                shape.push_back(static_cast<int>(s.dim_value()));
+            }
+
             ir_.tensors.push_back(
                 {in.name(),
                  getTypeFromOnnx(in.type().tensor_type().elem_type()),
-                 0,
-                 {},
+                 in.type().tensor_type().shape().dim_size(),
+                 shape,
                  {}});
         }
     }
-    for (const auto& init : graph_.initializer()) {
-        size_t idx = tensors.size();
+
+    for (const onnx::TensorProto& init : graph_.initializer()) {
+        size_t idx = tensorMap_.size();
         auto [it, inserted] =
-            tensors.try_emplace(init.name(), static_cast<TensorId>(idx));
+            tensorMap_.try_emplace(init.name(), static_cast<TensorId>(idx));
 
         std::vector<int> shape;
         for (const auto& s : init.dims()) shape.push_back(static_cast<int>(s));
@@ -128,31 +106,106 @@ std::unordered_map<std::string, TensorId> OnnxImporter::mapTensorId() {
             ir_.tensors[it->second] = std::move(info);
         }
     }
+    std::unordered_map<std::string, const onnx::ValueInfoProto*>
+        outputTensorLookup = buildValueInfoLookup();
 
-    return tensors;
+    for (const auto& node : graph_.node()) {
+        for (const auto& outputName : node.output()) {
+            if (outputName.empty()) continue;
+            auto [it, inserted] = tensorMap_.try_emplace(
+                outputName, static_cast<TensorId>(tensorMap_.size()));
+            if (inserted) {
+                const onnx::ValueInfoProto* outputValue =
+                    outputTensorLookup[outputName];
+
+                std::vector<int> shape;
+                for (const auto& s :
+                     outputValue->type().tensor_type().shape().dim()) {
+                    shape.push_back(static_cast<int>(s.dim_value()));
+                }
+                ir_.tensors.push_back(
+                    {outputName,
+                     getTypeFromOnnx(
+                         outputValue->type().tensor_type().elem_type()),
+                     outputValue->type().tensor_type().shape().dim_size(),
+                     shape,
+                     {}});
+            }
+        }
+    }
+}
+
+std::unordered_map<std::string, const onnx::ValueInfoProto*>
+OnnxImporter::buildValueInfoLookup() {
+    std::unordered_map<std::string, const onnx::ValueInfoProto*>
+        outputTensorLookup;
+    for (const auto& valueInfo : graph_.value_info()) {
+        outputTensorLookup.try_emplace(valueInfo.name(), &valueInfo);
+    }
+    for (const auto& graphOutput : graph_.output()) {
+        outputTensorLookup.try_emplace(graphOutput.name(), &graphOutput);
+    }
+
+    return outputTensorLookup;
+}
+
+WindowAttr OnnxImporter::extractWindowValues(const onnx::NodeProto& node) {
+    /*
+    Extracts the window attributes of every Conv and Pool node.
+    */
+    WindowAttr window{1, 1, 0, 1};
+    for (const onnx::AttributeProto& attr : node.attribute()) {
+        const std::string& attrName = attr.name();
+        if (attrName == "pads") {
+            window.pads = attr.ints(0);
+        } else if (attrName == "kernel_shape") {
+            window.kernelShape = attr.ints(0);
+        } else if (attrName == "strides") {
+            window.strides = attr.ints(0);
+        } else if (attrName == "dilations") {
+            window.dilations = attr.ints(0);
+        }
+    }
+
+    return window;
+}
+
+int OnnxImporter::extractIValue(const std::string& valueName,
+                                const onnx::NodeProto& node) {
+    /*
+    Extracts singular integer values that are sometimes used in the ONNX graph
+    to denote the group a node belongs to.
+    */
+    for (const onnx::AttributeProto& attr : node.attribute()) {
+        const std::string& attrName = attr.name();
+        if (attrName == valueName) return attr.i();
+    }
+
+    throw std::runtime_error(valueName + " couldn't be found in " +
+                             node.name());
 }
 
 void OnnxImporter::parseInputOutput(const onnx::NodeProto& node, Node& irNode) {
     /*
-    Every node has input and output tensors. Each tensor is given an ID and
+    Every node has input and output tensors. Each tensor was given an ID and
     stored along with its name, resulting in every node knowing what its input
     and output tensors are.
      */
     for (const auto& name : node.input()) {
         if (name.empty()) continue;
-        auto it = tensors_.find(name);
-        if (it == tensors_.end()) {
-            throw std::runtime_error(name + " couldn't be found (input if " +
+        auto it = tensorMap_.find(name);
+        if (it == tensorMap_.end()) {
+            throw std::runtime_error(name + " couldn't be found (input at " +
                                      node.name() + ")");
         }
         irNode.inputs.push_back(it->second);
     }
     for (const auto& name : node.output()) {
         if (name.empty()) continue;
-        auto [it, inserted] =
-            tensors_.try_emplace(name, static_cast<TensorId>(tensors_.size()));
-        if (!inserted) {
-            throw std::runtime_error(name + " was produced twice");
+        auto it = tensorMap_.find(name);
+        if (it == tensorMap_.end()) {
+            throw std::runtime_error(name + " couldn't be found (output at " +
+                                     node.name() + ")");
         }
         irNode.outputs.push_back(it->second);
     }
@@ -180,6 +233,7 @@ std::vector<Node> OnnxImporter::extractNodes() {
         Node irNode;
         const std::string& nodeType = node.op_type();
         if (nodeType == "Conv") {
+            ir_.overview.conv++;
             irNode.kind = OpKind::Conv;
             WindowAttr window = extractWindowValues(node);
             irNode.attrs = ConvAttr{
@@ -188,6 +242,7 @@ std::vector<Node> OnnxImporter::extractNodes() {
             };
 
         } else if (nodeType == "MaxPool") {
+            ir_.overview.maxPool++;
             irNode.kind = OpKind::MaxPool;
             WindowAttr window = extractWindowValues(node);
             irNode.attrs = PoolAttr{
@@ -195,6 +250,7 @@ std::vector<Node> OnnxImporter::extractNodes() {
                 extractIValue("ceil_mode", node),
             };
         } else if (nodeType == "Gemm") {
+            ir_.overview.gemm++;
             irNode.kind = OpKind::Gemm;
             GemmAttr attrs{0, 0, 0, 0};
             for (const onnx::AttributeProto& attr : node.attribute()) {
@@ -210,12 +266,16 @@ std::vector<Node> OnnxImporter::extractNodes() {
             }
             irNode.attrs = attrs;
         } else if (nodeType == "Relu") {
+            ir_.overview.relu++;
             irNode.kind = OpKind::Relu;
         } else if (nodeType == "ReduceMean") {
+            ir_.overview.reduceMean++;
             irNode.kind = OpKind::ReduceMean;
         } else if (nodeType == "Reshape") {
+            ir_.overview.reshape++;
             irNode.kind = OpKind::Reshape;
         } else if (nodeType == "Add") {
+            ir_.overview.add++;
             irNode.kind = OpKind::Add;
         } else {
             throw std::runtime_error("Unsupported op: " + nodeType + " (" +
@@ -228,28 +288,3 @@ std::vector<Node> OnnxImporter::extractNodes() {
 
     return nodes;
 }
-
-// void scanOnnx(const std::string& modelPath) {
-//     std::cout << node.op_type() << "(" << node.name() << ")\n";
-//     std::cout << " inputs:";
-//     for (const auto& inName : node.input()) std::cout << inName << ", ";
-//     std::cout << " outputs:";
-//     for (const auto& outName : node.output())
-//         std::cout << " " << outName << std::endl;
-
-//     std::cout << " Attributes: [";
-//     for (const auto& attr : node.attribute()) {
-//         std::cout << attr.name();
-//         std::cout << "normal int: " << attr.i();
-//         std::cout << " ints: ";
-//         for (const auto& ints : attr.ints()) std::cout << ints << ", ";
-//         std::cout << "floats: ";
-//         for (const auto& floats : attr.floats()) std::cout << floats <<
-//         ", "; std::cout << "strings: "; for (const auto& strings :
-//         attr.strings()) std::cout << strings << ",
-//         ";
-//     }
-//     std::cout << "]\n";
-
-//     std::cout << "test";
-// }
