@@ -107,6 +107,7 @@ struct Node {
 };
 
 struct IROverview {
+    std::string name;
     int conv = 0;
     int relu = 0;
     int add = 0;

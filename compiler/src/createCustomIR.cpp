@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -17,7 +18,7 @@
 #include "layerTypes.hpp"
 #include "onnx/onnx-ml.pb.h"
 
-void OnnxImporter::importOnnxModel(const std::string& modelPath) {
+IR OnnxImporter::importOnnxModel(const std::string& modelPath) {
     importModelFromPath(modelPath);
     mapTensorId();
 
@@ -36,6 +37,7 @@ void OnnxImporter::importOnnxModel(const std::string& modelPath) {
         printer.printNodeInfo(i, ir_.nodes[i]);
     }
     std::cout << "";
+    return ir_;
 }
 
 void OnnxImporter::mapTensorId() {
@@ -218,7 +220,8 @@ void OnnxImporter::importModelFromPath(const std::string& modelPath) {
         throw std::runtime_error("ONNX model couldn't be loaded at " +
                                  modelPath);
     }
-    onnx::checker::check_model(modelPath);
+
+    ir_.overview.name = std::filesystem::path(modelPath).stem();
     onnx::shape_inference::InferShapes(model);
     graph_ = model.graph();
 }

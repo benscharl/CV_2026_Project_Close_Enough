@@ -10,7 +10,7 @@
 class OnnxImporter {
    public:
     OnnxImporter() = default;
-    void importOnnxModel(const std::string& modelPath);
+    IR importOnnxModel(const std::string& modelPath);
 
    private:
     onnx::GraphProto graph_;
