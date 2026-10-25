@@ -2,3 +2,4 @@
 *.jpeg
 */build-debug/*
 */build-release/*
+build/*
