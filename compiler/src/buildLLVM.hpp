@@ -1,0 +1,51 @@
+#include <llvm/ADT/STLFunctionalExtras.h>
+#include <llvm/ADT/StringRef.h>
+#include <llvm/IR/BasicBlock.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Instructions.h>
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Value.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "layerTypes.hpp"
+
+using namespace llvm;
+
+struct LoopInfo {
+    BasicBlock* header;
+    BasicBlock* exit;
+    PHINode* phi;
+    int64_t n;
+    std::string name;
+};
+
+class BuildLLVM {
+   public:
+    BuildLLVM(IR ir)
+        : ir_(ir),
+          context_(std::make_unique<LLVMContext>()),
+          module_(std::make_unique<Module>("AI Compiler", *context_)),
+          builder_(*context_) {}
+
+    void compileNet();
+    void dump(const std::string& path);
+    void lowerRelu(const Node& reluNode);
+
+   private:
+    IR ir_;
+    std::unique_ptr<LLVMContext> context_;
+    std::unique_ptr<Module> module_;
+    IRBuilder<> builder_;
+    std::unordered_map<std::string, Value*> ptrOf_;
+
+    LoopInfo beginLoop(int64_t n, StringRef name);
+    void endLoop(const LoopInfo& loopInfo);
+
+    int64_t getTensorSize(const std::vector<TensorId> values);
+};
