@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image
 
 from eval_function import (IMAGE_DIR, RESULTS_DIR, preprocess, load_ground_truth,
-                           get_image_number, PyTorchModel)
+                           get_image_number, PyTorchModel, OnnxModel)
 
 # ----- Settings -----
 NUM_IMAGES = 100  # set to None to use all 50000 images
@@ -16,7 +16,8 @@ RESULTS_DIR.mkdir(exist_ok=True)
 
 # ----- Models -----
 models = {
-    "Pytorch": PyTorchModel(NUM_THREADS),
+    "pytorch": PyTorchModel(NUM_THREADS),
+    "onnx": OnnxModel(NUM_THREADS),
 }
 
 # ----- Images and labels -----
