@@ -4,6 +4,7 @@ from torchvision.models import resnet50, ResNet50_Weights
 import onnxruntime
 from scipy.io import loadmat
 from torchvision import transforms as T
+import numpy as np
 
 TESTS = Path(__file__).resolve().parent
 ASSETS = TESTS / "assets"
@@ -91,3 +92,68 @@ class OnnxModel:
     def run(self, input_array):
         output = self.session.run(None, {"input": input_array})[0]
         return output[0]
+
+#--------For visualization --------
+def load_results(model_names):
+    results = {}
+    for name in model_names:
+        path = RESULTS_DIR / (name + ".npz")
+        if not path.exists():
+            continue
+        with np.load(path) as data:
+            results[name] = {
+                "logits": data["logits"],
+                "labels": data["labels"],
+                "times": data["times"],
+                "image_names": data["image_names"],
+            }
+    return results
+
+
+def top_k_correct(logits, labels, k):
+    """Returns a boolean array: True if the label is in the top-k predictions of that image."""
+    top_k = np.argsort(-logits, axis=1)[:, :k]  # indices of the k largest logits per image
+    correct = np.zeros(len(labels), dtype=bool)
+    for i in range(len(labels)):
+        correct[i] = labels[i] in top_k[i]
+    return correct
+
+
+def compute_metrics(results, reference_model, speed_baseline):
+    ref_logits = results[reference_model]["logits"]
+    ref_pred = np.argmax(ref_logits, axis=1)
+    baseline_time = np.median(results[speed_baseline]["times"])
+
+    metrics = {}
+    for name in results:
+        logits = results[name]["logits"]
+        labels = results[name]["labels"]
+        times = results[name]["times"]
+
+        # accuracy against the ground truth
+        top1 = np.mean(top_k_correct(logits, labels, 1)) * 100
+        top5 = np.mean(top_k_correct(logits, labels, 5)) * 100
+
+        # how different the outputs are from the reference model
+        pred = np.argmax(logits, axis=1)
+        flip_rate = np.mean(pred != ref_pred) * 100
+        diff = np.abs(logits - ref_logits)
+        max_diff = np.max(diff)
+        mean_diff = np.mean(diff)
+
+        # speed
+        mean_time_ms = np.mean(times) * 1000
+        median_time_ms = np.median(times) * 1000
+        speedup = baseline_time / np.median(times)
+
+        metrics[name] = {
+            "top1": top1,
+            "top5": top5,
+            "flip_rate": flip_rate,
+            "max_logit_diff": max_diff,
+            "mean_logit_diff": mean_diff,
+            "mean_time_ms": mean_time_ms,
+            "median_time_ms": median_time_ms,
+            "speedup": speedup,
+        }
+    return metrics

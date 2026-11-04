@@ -1,4 +1,4 @@
-from eval_function import IMAGE_DIR, get_image_number, get_sorted_wnids, load_ground_truth, RESULTS_DIR
+from eval_function import IMAGE_DIR, get_image_number, get_sorted_wnids, load_ground_truth, RESULTS_DIR, top_k_correct
 import numpy as np
 
 def test_ground_truth_matches_filename():
@@ -31,3 +31,13 @@ def test_onnx_matches_pytorch():
     assert np.array_equal(torch_pred, onnx_pred)
 
     assert np.allclose(torch_data["logits"], onnx_data["logits"], rtol=1e-5, atol=1e-4)
+
+
+def test_top_k_correct():
+    logits = np.array([[0.1, 0.9, 0.0],
+                       [0.8, 0.1, 0.5]])
+    labels = np.array([1, 2])
+    # image 0: label 1 is the best prediction
+    # image 1: label 2 is only the second best
+    assert list(top_k_correct(logits, labels, 1)) == [True, False]
+    assert list(top_k_correct(logits, labels, 2)) == [True, True]
