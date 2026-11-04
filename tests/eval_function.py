@@ -1,4 +1,6 @@
 from pathlib import Path
+import torch
+from torchvision.models import resnet50, ResNet50_Weights
 
 from scipy.io import loadmat
 from torchvision import transforms as T
@@ -7,6 +9,7 @@ TESTS = Path(__file__).resolve().parent
 ASSETS = TESTS / "assets"
 IMAGE_DIR = ASSETS / "ILSVRC2012_img_val_random100"
 DEVKIT_DATA = ASSETS / "ILSVRC2012_devkit_t12" / "data"
+RESULTS_DIR = TESTS / "results"
 
 
 preprocess = T.Compose([
@@ -61,3 +64,19 @@ def load_ground_truth():
 def get_image_number(image_path):
     
     return int(image_path.stem.split("_")[2])
+
+#--------Model classes for evaluate.py --------
+
+# Every model class has the same method, so evaluate.py can treat all models the same way. To add a new model, add a new class.
+
+class PyTorchModel:
+    def __init__(self, num_threads=1):
+        torch.set_num_threads(num_threads)
+        self.model = resnet50(weights=ResNet50_Weights.IMAGENET1K_V1)
+        self.model.eval()
+
+    def run(self, input_array):
+        """Input: 1x3x224x224 float32 array. Output: logits with shape (1000,)."""
+        with torch.no_grad():
+            output = self.model(torch.from_numpy(input_array))
+        return output.numpy()[0]
