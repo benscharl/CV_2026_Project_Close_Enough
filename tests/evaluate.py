@@ -8,7 +8,7 @@ from eval_function import (IMAGE_DIR, RESULTS_DIR, preprocess, load_ground_truth
                            get_image_number, PyTorchModel, OnnxModel)
 
 # ----- Settings -----
-NUM_IMAGES = 100  # set to None to use all 50000 images
+NUM_IMAGES = 1000  # set to None to use all 50000 images
 NUM_WARMUP = 5  # untimed runs before the real measurement starts
 NUM_THREADS = 1
 
