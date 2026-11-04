@@ -25,11 +25,19 @@ metrics = compute_metrics(results, REFERENCE_MODEL, SPEED_BASELINE)
 columns = ["top1", "top5", "flip_rate", "max_logit_diff", "mean_logit_diff",
            "mean_time_ms", "median_time_ms", "speedup"]
 
+header = "metric".ljust(18)
 for name in names:
-    print("-" * 30)
-    print(name)
-    for c in columns:
-        print("\t" + c + ":", metrics[name][c])
+    header = header + name.ljust(15)
+print(header)
+print("-" * len(header))
+
+# one row per metric
+for c in columns:
+    line = c.ljust(18)
+    for name in names:
+        value = round(metrics[name][c], 6)
+        line = line + str(value).ljust(15)
+    print(line)
 
 with open(RESULTS_DIR / "summary.csv", "w", newline="") as f:
     writer = csv.writer(f)
