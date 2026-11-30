@@ -11,7 +11,9 @@ SPEED_BASELINE = "pytorch"
 results = load_results(MODEL_ORDER)
 for name in results:
     print("Loaded", name, "with", len(results[name]["labels"]), "images")
-
+    
+if REFERENCE_MODEL not in results:
+    sys.exit("No results for " + REFERENCE_MODEL + ". Run evaluate.py first.")
 
 ref_names = results[REFERENCE_MODEL]["image_names"]
 for name in results:
