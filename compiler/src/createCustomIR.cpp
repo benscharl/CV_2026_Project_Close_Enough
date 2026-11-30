@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -25,10 +26,10 @@ IR OnnxImporter::importOnnxModel(const std::string& modelPath) {
     ir_.nodes = extractNodes();
     ir_.graph_inputs = ir_.nodes.begin()->inputs;
     ir_.graph_outputs = ir_.nodes.back().outputs;
-    std::vector<std::byte> testValues = ir_.tensors[58].values;
+    // std::vector<std::byte> testValues = ir_.tensors[58].values;
 
-    std::vector<float> testRes(testValues.size() / sizeof(float));
-    std::memcpy(testRes.data(), testValues.data(), testValues.size());
+    // std::vector<float> testRes(testValues.size() / sizeof(float));
+    // std::memcpy(testRes.data(), testValues.data(), testValues.size());
 
     IRPrinter printer(ir_);
     printer.printOverview();
@@ -36,7 +37,7 @@ IR OnnxImporter::importOnnxModel(const std::string& modelPath) {
     for (int i = 0; i < ir_.nodes.size(); i++) {
         printer.printNodeInfo(i, ir_.nodes[i]);
     }
-    std::cout << "";
+    // std::cout << "";
     return ir_;
 }
 
