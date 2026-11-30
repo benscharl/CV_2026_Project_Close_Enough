@@ -24,8 +24,17 @@ IR OnnxImporter::importOnnxModel(const std::string& modelPath) {
     mapTensorId();
 
     ir_.nodes = extractNodes();
-    ir_.graph_inputs = ir_.nodes.begin()->inputs;
-    ir_.graph_outputs = ir_.nodes.back().outputs;
+    std::unordered_set<std::string> initializerNames;
+    for (const auto& init : graph_.initializer()) {
+        initializerNames.insert(init.name());
+    }
+    for (const auto& in : graph_.input()) {
+        if (initializerNames.count(in.name()) > 0) continue;
+        ir_.graph_inputs.push_back(tensorMap_.at(in.name()));
+    }
+    for (const auto& out : graph_.output()) {
+        ir_.graph_outputs.push_back(tensorMap_.at(out.name()));
+    }
     // std::vector<std::byte> testValues = ir_.tensors[58].values;
 
     // std::vector<float> testRes(testValues.size() / sizeof(float));
