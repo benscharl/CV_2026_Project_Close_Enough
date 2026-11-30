@@ -5,6 +5,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+find_package(LLVM REQUIRED CONFIG)
+message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
+message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
+
 include(FetchContent)
 
 set(BUILD_ONNX_PYTHON OFF CACHE BOOL "" FORCE)
@@ -26,5 +30,10 @@ file(GLOB_RECURSE AI_COMPILER_SOURCES CONFIGURE_DEPENDS
 )
 
 add_executable(ai_compiler ${AI_COMPILER_SOURCES})
-target_include_directories(ai_compiler PRIVATE src)
-target_link_libraries(ai_compiler PRIVATE onnx onnx_proto)
+target_include_directories(ai_compiler PRIVATE src ${LLVM_INCLUDE_DIRS})
+
+separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})
+target_compile_definitions(ai_compiler PRIVATE ${LLVM_DEFINITIONS_LIST})
+
+llvm_map_components_to_libnames(LLVM_LIBS core support)
+target_link_libraries(ai_compiler PRIVATE onnx onnx_proto ${LLVM_LIBS})
