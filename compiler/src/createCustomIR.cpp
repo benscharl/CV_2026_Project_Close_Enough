@@ -265,15 +265,15 @@ std::vector<Node> OnnxImporter::extractNodes() {
         } else if (nodeType == "Gemm") {
             ir_.overview.gemm++;
             irNode.kind = OpKind::Gemm;
-            GemmAttr attrs{0, 0, 0, 0};
+            GemmAttr attrs{1.0f, 1.0f, 0, 0};
             for (const onnx::AttributeProto& attr : node.attribute()) {
                 const std::string& name = attr.name();
                 if (name == "beta")
-                    attrs.beta = attr.i();
+                    attrs.beta = attr.f();
                 else if (name == "transB")
                     attrs.transB = attr.i();
                 else if (name == "alpha")
-                    attrs.alpha = attr.i();
+                    attrs.alpha = attr.f();
                 else if (name == "transA")
                     attrs.transA = attr.i();
             }
