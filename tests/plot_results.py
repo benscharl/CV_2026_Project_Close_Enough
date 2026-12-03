@@ -3,7 +3,8 @@ import sys
 import numpy as np
 import matplotlib.pyplot as plt
 
-from eval_function import RESULTS_DIR, load_results, compute_metrics
+from eval_function import (RESULTS_DIR, load_results, compute_metrics,
+                           get_result_name, top_k_correct)
 
 MODEL_ORDER = ["pytorch", "onnx"]
 REFERENCE_MODEL = "pytorch"
@@ -104,4 +105,106 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "tradeoff.png", dpi=150)
 plt.close()
 
+CORRUPTIONS = ["contrast", "defocus_blur", "gaussian_noise"]
+SEVERITIES = [3, 5]
+
+# every condition: clean images first, then each corruption and severity
+conditions = [(None, None)]
+for corruption in CORRUPTIONS:
+    for severity in SEVERITIES:
+        conditions.append((corruption, severity))
+
+robust_top1 = {}  # robust_top1[condition][model] = top-1 accuracy in %
+clean_gap = {}  # accuracy gap to the reference model on clean images
+rows = []  # one row per condition and model, for the table and the CSV
+
+for corruption, severity in conditions:
+    if corruption is None:
+        condition = "clean"
+    else:
+        condition = corruption + " " + str(severity)
+
+    result_names = []
+    for name in MODEL_ORDER:
+        result_names.append(get_result_name(name, corruption, severity))
+    cond_results = load_results(result_names)
+
+    ref_name = get_result_name(REFERENCE_MODEL, corruption, severity)
+    if ref_name not in cond_results:
+        print("Skipping", condition, "(no results yet)")
+        continue
+
+    ref_logits = cond_results[ref_name]["logits"]
+    ref_labels = cond_results[ref_name]["labels"]
+    ref_pred = np.argmax(ref_logits, axis=1)
+    ref_top1 = np.mean(top_k_correct(ref_logits, ref_labels, 1)) * 100
+
+    robust_top1[condition] = {}
+    for name in MODEL_ORDER:
+        result_name = get_result_name(name, corruption, severity)
+        if result_name not in cond_results:
+            continue
+        logits = cond_results[result_name]["logits"]
+        labels = cond_results[result_name]["labels"]
+
+        top1 = np.mean(top_k_correct(logits, labels, 1)) * 100
+        flip_rate = np.mean(np.argmax(logits, axis=1) != ref_pred) * 100
+        gap = ref_top1 - top1  # accuracy lost compared to the reference model
+
+        if condition == "clean":
+            clean_gap[name] = gap
+        if name in clean_gap:
+            gap_change = gap - clean_gap[name]
+        else:
+            gap_change = float("nan")
+
+        robust_top1[condition][name] = top1
+        rows.append([condition, name, top1, flip_rate, gap, gap_change])
+
+# print one table
+print()
+print("condition".ljust(20) + "model".ljust(15) + "top1".ljust(10) + "flip_rate".ljust(12)
+      + "gap".ljust(10) + "gap_change")
+print("-" * 77)
+for condition, name, top1, flip_rate, gap, gap_change in rows:
+    print(condition.ljust(20) + name.ljust(15) + str(round(top1, 2)).ljust(10)
+          + str(round(flip_rate, 2)).ljust(12) + str(round(gap, 2)).ljust(10)
+          + str(round(gap_change, 2)))
+
+with open(RESULTS_DIR / "robustness.csv", "w", newline="") as f:
+    writer = csv.writer(f)
+    writer.writerow(["condition", "model", "top1", "flip_rate", "gap", "gap_change"])
+    for row in rows:
+        writer.writerow(row)
+
+# Plot 4: top-1 accuracy vs. corruption severity
+if "clean" in robust_top1:
+    plt.figure(figsize=(7, 4))
+    for corruption in CORRUPTIONS:
+        for name in MODEL_ORDER:
+            if name not in robust_top1["clean"]:
+                continue
+            xs = [0]
+            ys = [robust_top1["clean"][name]]
+            for severity in SEVERITIES:
+                condition = corruption + " " + str(severity)
+                if condition in robust_top1 and name in robust_top1[condition]:
+                    xs.append(severity)
+                    ys.append(robust_top1[condition][name])
+            if len(xs) > 1:
+                if name == REFERENCE_MODEL:
+                    style = "-"
+                else:
+                    style = "--"
+                plt.plot(xs, ys, style, marker="o", label=corruption + " / " + name)
+    plt.xticks([0] + SEVERITIES, ["clean"] + [str(s) for s in SEVERITIES])
+    plt.xlabel("Corruption severity")
+    plt.ylabel("Top-1 accuracy (%)")
+    plt.ylim(0, 100)
+    plt.title("Accuracy on corrupted images")
+    plt.grid(alpha=0.3)
+    plt.legend(fontsize=8)
+    plt.tight_layout()
+    plt.savefig(PLOTS_DIR / "robustness.png", dpi=150)
+    plt.close()
 print("Plots saved to", PLOTS_DIR)
