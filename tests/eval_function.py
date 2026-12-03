@@ -12,6 +12,7 @@ IMAGE_DIR = ASSETS / "ILSVRC2012_img_val_random100"
 DEVKIT_DATA = ASSETS / "ILSVRC2012_devkit_t12" / "data"
 RESULTS_DIR = TESTS / "results"
 ONNX_MODEL = ASSETS / "resnet50.onnx"
+IMAGENET_C_DIR = ASSETS / "imagenet_c"
 
 
 preprocess = T.Compose([
@@ -21,6 +22,10 @@ preprocess = T.Compose([
     T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
 ])
 
+preprocess_c = T.Compose([
+    T.ToTensor(),
+    T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+])
 
 
 def load_leaf_synsets():
@@ -66,6 +71,26 @@ def load_ground_truth():
 def get_image_number(image_path):
     
     return int(image_path.stem.split("_")[2])
+
+def get_image_paths(corruption=None, severity=None):
+    """
+    Returns the clean images if corruption is None, otherwise the ImageNet-C
+    images of that corruption and severity. Sorted by image number, so clean
+    and corrupted runs use the same images in the same order.
+    """
+    if corruption is None:
+        paths = list(IMAGE_DIR.glob("ILSVRC2012_val_*.JPEG"))
+    else:
+        folder = IMAGENET_C_DIR / corruption / str(severity)
+        paths = list(folder.glob("*/ILSVRC2012_val_*.JPEG"))
+    return sorted(paths, key=get_image_number)
+
+
+def get_result_name(model_name, corruption=None, severity=None):
+    # "pytorch" for clean images, "pytorch_contrast_3" for ImageNet-C
+    if corruption is None:
+        return model_name
+    return model_name + "_" + corruption + "_" + str(severity)
 
 #--------Model classes for evaluate.py --------
 
