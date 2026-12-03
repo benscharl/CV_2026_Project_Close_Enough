@@ -45,6 +45,18 @@ inline std::string DTypeToString(DType type) {
     }
 }
 
+inline size_t getDTypeSize(DType type) {
+    switch (type) {
+        case DType::F32:
+            return 4;
+        case DType::F64:
+            return 8;
+        case DType::I64:
+            return 8;
+    }
+    return 0;
+}
+
 inline DType getTypeFromOnnx(int t) {
     switch (t) {
         case onnx::TensorProto::INT64:

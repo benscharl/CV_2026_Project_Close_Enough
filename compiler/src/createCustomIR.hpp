@@ -2,7 +2,9 @@
 
 #include <string>
 #include <unordered_map>
-
+#include <cstring>
+#include <filesystem>
+#include <vector>
 #include "google/protobuf/repeated_field.h"
 #include "layerTypes.hpp"
 #include "onnx/onnx-ml.pb.h"
@@ -15,11 +17,14 @@ class OnnxImporter {
    private:
     onnx::GraphProto graph_;
     IR ir_;
+    std::filesystem::path modelDir_;
     std::unordered_map<std::string, TensorId> tensorMap_;
     std::unordered_map<std::string, const onnx::ValueInfoProto*>
     buildValueInfoLookup();
 
     void mapTensorId();
+    void readExternalData(const onnx::TensorProto& init,
+                          std::vector<std::byte>& values);
     std::vector<Node> extractNodes();
 
     WindowAttr extractWindowValues(const onnx::NodeProto& node);

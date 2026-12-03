@@ -85,7 +85,9 @@ void OnnxImporter::mapTensorId() {
         for (const auto& s : init.dims()) shape.push_back(static_cast<int>(s));
         DType dtype = getTypeFromOnnx(init.data_type());
         std::vector<std::byte> values;
-        if (!init.raw_data().empty()) {
+        if (init.data_location() == onnx::TensorProto::EXTERNAL) {
+            readExternalData(init, values);
+        } else if (!init.raw_data().empty()) {
             const std::string& raw = init.raw_data();
             values.resize(raw.size());
             std::memcpy(values.data(), raw.data(), values.size());
@@ -144,6 +146,53 @@ void OnnxImporter::mapTensorId() {
                      {}});
             }
         }
+    }
+}
+
+void OnnxImporter::readExternalData(const onnx::TensorProto& init,
+                                    std::vector<std::byte>& values) {
+    /*
+    Large tensors (e.g. the conv weights) are not stored inside the .onnx file
+    but in a separate data file next to it (resnet50.onnx.data). The tensor
+    only stores where to find them: the file name ("location"), where its
+    bytes start ("offset") and how many bytes it has ("length").
+    */
+    std::string location;
+    size_t offset = 0;
+    size_t length = 0;
+    for (const auto& entry : init.external_data()) {
+        if (entry.key() == "location") {
+            location = entry.value();
+        } else if (entry.key() == "offset") {
+            offset = std::stoull(entry.value());
+        } else if (entry.key() == "length") {
+            length = std::stoull(entry.value());
+        }
+    }
+    if (location.empty()) {
+        throw std::runtime_error("No external data location for " +
+                                 init.name());
+    }
+
+    if (length == 0) {
+        size_t numElements = 1;
+        for (const auto& d : init.dims()) numElements *= d;
+        length = numElements * getDTypeSize(getTypeFromOnnx(init.data_type()));
+    }
+
+    std::filesystem::path dataPath = modelDir_ / location;
+    std::ifstream file(dataPath, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("External data file couldn't be opened: " +
+                                 dataPath.string());
+    }
+
+    values.resize(length);
+    file.seekg(offset);
+    file.read(reinterpret_cast<char*>(values.data()), length);
+    if (file.gcount() != static_cast<std::streamsize>(length)) {
+        throw std::runtime_error("Couldn't read " + init.name() + " from " +
+                                 dataPath.string());
     }
 }
 
@@ -231,7 +280,8 @@ void OnnxImporter::importModelFromPath(const std::string& modelPath) {
                                  modelPath);
     }
 
-    ir_.overview.name = std::filesystem::path(modelPath).stem();
+    ir_.overview.name = std::filesystem::path(modelPath).stem().string();
+    modelDir_ = std::filesystem::path(modelPath).parent_path();
     onnx::shape_inference::InferShapes(model);
     graph_ = model.graph();
 }
