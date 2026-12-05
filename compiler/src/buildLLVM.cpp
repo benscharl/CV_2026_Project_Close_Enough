@@ -5,10 +5,12 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/FileSystem.h>
 
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 
 #include "layerTypes.hpp"
@@ -35,7 +37,20 @@ void BuildLLVM::compileNet() {
     ptrOf_[graphOutputTensorName] = netFunction->getArg(2);
 
     for (const Node& node : ir_.nodes) {
-        if (node.kind == OpKind::Relu) lowerRelu(node);
+        switch (node.kind) {
+            case OpKind::Relu: {
+                lowerRelu(node);
+                break;
+            }
+            case OpKind::ReduceMean: {
+                lowerReduceMean(node);
+                break;
+            }
+            default:
+                break;
+                throw std::runtime_error(node.name +
+                                         " contains an unsupported op.");
+        }
     }
 
     builder_.CreateRetVoid();
@@ -48,7 +63,7 @@ void BuildLLVM::dump(const std::string& path) {
 }
 
 LoopInfo BuildLLVM::beginLoop(int64_t n, StringRef name) {
-    assert(n > 0 && "emitLoop neds a positive counter");
+    assert(n > 0 && "emitLoop needs a positive counter");
 
     Function* parentFunction = builder_.GetInsertBlock()->getParent();
     BasicBlock* preheader = builder_.GetInsertBlock();
@@ -63,7 +78,7 @@ LoopInfo BuildLLVM::beginLoop(int64_t n, StringRef name) {
     return {header, exit, phi, n, name.str()};
 }
 
-void BuildLLVM::endLoop(const LoopInfo& loopInfo) {
+BasicBlock* BuildLLVM::endLoop(const LoopInfo& loopInfo) {
     auto& [header, exit, phi, n, name] = loopInfo;
     Value* next = builder_.CreateAdd(phi, builder_.getInt64(1), name + ".next",
                                      true, true);
@@ -77,6 +92,7 @@ void BuildLLVM::endLoop(const LoopInfo& loopInfo) {
 
     parentFunction->insert(parentFunction->end(), exit);
     builder_.SetInsertPoint(exit);
+    return latch;
 }
 
 void BuildLLVM::lowerRelu(const Node& reluNode) {
@@ -102,4 +118,57 @@ void BuildLLVM::lowerRelu(const Node& reluNode) {
     Value* dst = builder_.CreateInBoundsGEP(f32, outPtr, info.phi, "dst");
     builder_.CreateStore(y, dst);
     endLoop(info);
+}
+
+void BuildLLVM::lowerReduceMean(const Node& reduceMeanNode) {
+    /*
+    Produces LLVM IR roughly equivalent to this pseudo code:
+
+    for (int ch = 0; ch < c; ch++) {
+        int base = ch * (h * w);
+        float acc = 0.0;
+        for (int i = 0; i < h * w; i++) {
+            acc = acc + in[base + i];
+        }
+        out[ch] = acc / (h * w);
+    }
+    */
+    TensorId inputId = reduceMeanNode.inputs[0];
+    const TensorInfo& inputInfo = ir_.tensors[inputId];
+
+    TensorId axesId = reduceMeanNode.inputs[1];
+    TensorInfo& axesInfo = ir_.tensors[axesId];
+    std::vector<int64_t> axes = getInitIntValues(axesInfo.values);
+
+    // Works only with opset >= 18 since axis are negative
+    const int64_t rank = inputInfo.shape.size();
+    int h = inputInfo.shape.at(rank + axes.at(0));
+    int w = inputInfo.shape.at(rank + axes.at(1));
+    int c = inputInfo.shape[1];
+
+    Type* f32 = builder_.getFloatTy();
+    TensorInfo& in = ir_.tensors[reduceMeanNode.inputs[0]];
+    TensorInfo& out = ir_.tensors[reduceMeanNode.outputs[0]];
+
+    Value* inPtr = ptrOf_.at(in.name);
+    Value* outPtr = ptrOf_.at(out.name);
+
+    LoopInfo outerLoopInfo = beginLoop(c, reduceMeanNode.name + ".outer");
+    Value* base = builder_.CreateMul(
+        outerLoopInfo.phi, builder_.getInt64(h * w), "base", true, true);
+    LoopInfo innerLoopInfo = beginLoop(h * w, reduceMeanNode.name + "inner");
+
+    endLoop(innerLoopInfo);
+    endLoop(outerLoopInfo);
+
+    int test = 0;
+}
+
+std::vector<int64_t> BuildLLVM::getInitIntValues(
+    std::vector<std::byte> encodedValues) {
+    std::vector<int64_t> decodedValues(encodedValues.size() / sizeof(int64_t));
+    std::memcpy(decodedValues.data(), encodedValues.data(),
+                encodedValues.size());
+
+    return decodedValues;
 }

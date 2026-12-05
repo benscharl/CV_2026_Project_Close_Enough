@@ -36,6 +36,7 @@ class BuildLLVM {
     void compileNet();
     void dump(const std::string& path);
     void lowerRelu(const Node& reluNode);
+    void lowerReduceMean(const Node& reduceMeanNode);
 
    private:
     IR ir_;
@@ -45,7 +46,7 @@ class BuildLLVM {
     std::unordered_map<std::string, Value*> ptrOf_;
 
     LoopInfo beginLoop(int64_t n, StringRef name);
-    void endLoop(const LoopInfo& loopInfo);
+    BasicBlock* endLoop(const LoopInfo& loopInfo);
 
-    int64_t getTensorSize(const std::vector<TensorId> values);
+    std::vector<int64_t> getInitIntValues(std::vector<std::byte> encodedValues);
 };
