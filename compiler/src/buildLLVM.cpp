@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <variant>
 
 #include "layerTypes.hpp"
 
@@ -65,6 +66,10 @@ void BuildLLVM::compileNet() {
             }
             case OpKind::Reshape: {
                 lowerReshape(node);
+                break;
+            }
+            case OpKind::MaxPool: {
+                lowerMaxPool(node);
                 break;
             }
             default:
@@ -259,6 +264,115 @@ void BuildLLVM::lowerReshape(const Node& reshapeNode) {
     Value* dst = builder_.CreateInBoundsGEP(f32, outPtr, info.phi, "dst");
     builder_.CreateStore(x, dst);
     endLoop(info);
+}
+
+void BuildLLVM::lowerMaxPool(const Node& maxPoolNode) {
+    /*
+    Produces LLVM IR roughly equivalent to this pseudo code
+    (k = kernel size, s = stride, p = padding, d = dilation):
+
+    for (int ch = 0; ch < c; ch++)
+      for (int oh = 0; oh < outH; oh++)
+        for (int ow = 0; ow < outW; ow++) {
+            float acc = -infinity;
+            for (int kh = 0; kh < k; kh++)
+              for (int kw = 0; kw < k; kw++) {
+                int ih = oh * s - p + kh * d;
+                int iw = ow * s - p + kw * d;
+                if (0 <= ih < inH && 0 <= iw < inW)    // padding is skipped
+                    acc = max(acc, in[(ch * inH + ih) * inW + iw]);
+              }
+            out[(ch * outH + oh) * outW + ow] = acc;
+        }
+
+    */
+    const PoolAttr& attr = std::get<PoolAttr>(maxPoolNode.attrs);
+    const WindowAttr& window = attr.poolWindow;
+    int64_t k = window.kernelShape;
+    int64_t s = window.strides;
+    int64_t p = window.pads;
+    int64_t d = window.dilations;
+
+    TensorInfo& in = ir_.tensors[maxPoolNode.inputs[0]];
+    TensorInfo& out = ir_.tensors[maxPoolNode.outputs[0]];
+    if (in.shape.size() != 4)
+        throw std::runtime_error("MaxPool node " + maxPoolNode.name +
+                                 " needs a 4D input (N, C, H, W).");
+
+    int64_t c = in.shape[0] * in.shape[1];
+    int64_t inH = in.shape[2];
+    int64_t inW = in.shape[3];
+    int64_t outH = out.shape[2];
+    int64_t outW = out.shape[3];
+
+    Type* f32 = builder_.getFloatTy();
+    Value* inPtr = ptrOf_.at(in.name);
+    Value* outPtr = ptrOf_.at(out.name);
+    Constant* minusInf = ConstantFP::getInfinity(f32, true);
+    Value* zero = builder_.getInt64(0);
+
+    LoopInfo chLoop = beginLoop(c, maxPoolNode.name + ".ch");
+    LoopInfo ohLoop = beginLoop(outH, maxPoolNode.name + ".oh");
+    LoopInfo owLoop = beginLoop(outW, maxPoolNode.name + ".ow");
+
+    LoopInfo khLoop = beginLoop(k, maxPoolNode.name + ".kh");
+    PHINode* accKh = builder_.CreatePHI(f32, 2, "acc.kh");
+    accKh->addIncoming(minusInf, khLoop.preheader);
+
+    LoopInfo kwLoop = beginLoop(k, maxPoolNode.name + ".kw");
+    PHINode* accKw = builder_.CreatePHI(f32, 2, "acc.kw");
+    accKw->addIncoming(accKh, kwLoop.preheader);
+
+    // ih = oh * s - p + kh * d, iw = ow * s - p + kw * d
+    Value* ih = builder_.CreateAdd(
+        builder_.CreateSub(builder_.CreateMul(ohLoop.phi, builder_.getInt64(s)),
+                           builder_.getInt64(p)),
+        builder_.CreateMul(khLoop.phi, builder_.getInt64(d)), "ih");
+    Value* iw = builder_.CreateAdd(
+        builder_.CreateSub(builder_.CreateMul(owLoop.phi, builder_.getInt64(s)),
+                           builder_.getInt64(p)),
+        builder_.CreateMul(kwLoop.phi, builder_.getInt64(d)), "iw");
+
+    // inside = 0 <= ih < inH and 0 <= iw < inW
+    Value* hInside = builder_.CreateAnd(
+        builder_.CreateICmpSGE(ih, zero),
+        builder_.CreateICmpSLT(ih, builder_.getInt64(inH)));
+    Value* wInside = builder_.CreateAnd(
+        builder_.CreateICmpSGE(iw, zero),
+        builder_.CreateICmpSLT(iw, builder_.getInt64(inW)));
+    Value* inside = builder_.CreateAnd(hInside, wInside, "inside");
+
+    Value* safeIh = builder_.CreateSelect(inside, ih, zero);
+    Value* safeIw = builder_.CreateSelect(inside, iw, zero);
+    Value* idx = builder_.CreateAdd(
+        builder_.CreateMul(
+            builder_.CreateAdd(
+                builder_.CreateMul(chLoop.phi, builder_.getInt64(inH)), safeIh),
+            builder_.getInt64(inW)),
+        safeIw, "idx");
+    Value* src = builder_.CreateInBoundsGEP(f32, inPtr, idx, "src");
+    Value* x = builder_.CreateLoad(f32, src, "x");
+    Value* value = builder_.CreateSelect(inside, x, minusInf, "value");
+    Value* newAcc = builder_.CreateMaxNum(accKw, value, "max");
+
+    BasicBlock* kwLatch = endLoop(kwLoop);
+    accKw->addIncoming(newAcc, kwLatch);
+    BasicBlock* khLatch = endLoop(khLoop);
+    accKh->addIncoming(newAcc, khLatch);
+
+    Value* outIdx = builder_.CreateAdd(
+        builder_.CreateMul(
+            builder_.CreateAdd(
+                builder_.CreateMul(chLoop.phi, builder_.getInt64(outH)),
+                ohLoop.phi),
+            builder_.getInt64(outW)),
+        owLoop.phi, "out.idx");
+    Value* dst = builder_.CreateInBoundsGEP(f32, outPtr, outIdx, "dst");
+    builder_.CreateStore(newAcc, dst);
+
+    endLoop(owLoop);
+    endLoop(ohLoop);
+    endLoop(chLoop);
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(

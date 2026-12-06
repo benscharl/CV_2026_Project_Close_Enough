@@ -40,6 +40,7 @@ class BuildLLVM {
     void lowerReduceMean(const Node& reduceMeanNode);
     void lowerAdd(const Node& addNode);
     void lowerReshape(const Node& reshapeNode);
+    void lowerMaxPool(const Node& maxPoolNode);
 
    private:
     IR ir_;
