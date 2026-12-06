@@ -38,6 +38,8 @@ class BuildLLVM {
     void dump(const std::string& path);
     void lowerRelu(const Node& reluNode);
     void lowerReduceMean(const Node& reduceMeanNode);
+    void lowerAdd(const Node& addNode);
+    void lowerReshape(const Node& reshapeNode);
 
    private:
     IR ir_;

@@ -25,17 +25,29 @@ void BuildLLVM::compileNet() {
     Type* f32 = builder_.getFloatTy();
     Type* ptr = builder_.getPtrTy();
 
+    int numInputs = ir_.graph_inputs.size();
+    std::vector<Type*> argTypes;
+    for (int i = 0; i < numInputs; i++) {
+        argTypes.push_back(ptr);  // inputs(add has 2 inputs)
+    }
+    argTypes.push_back(ptr); // weights
+    argTypes.push_back(ptr); // output
+
     FunctionType* netType =
-        FunctionType::get(builder_.getVoidTy(), {ptr, ptr, ptr}, false);
+        FunctionType::get(builder_.getVoidTy(), argTypes, false);
     Function* netFunction = Function::Create(netType, Function::ExternalLinkage,
                                              ir_.overview.name, *module_);
 
     BasicBlock* entry = BasicBlock::Create(*context_, "entry", netFunction);
     builder_.SetInsertPoint(entry);
-    std::string graphInputTensorName = ir_.tensors[ir_.graph_inputs[0]].name;
+
+    // The first numInputs arguments are the graph inputs, in graph order
+    for (int i = 0; i < numInputs; i++) {
+        std::string inputName = ir_.tensors[ir_.graph_inputs[i]].name;
+        ptrOf_[inputName] = netFunction->getArg(i);
+    }
     std::string graphOutputTensorName = ir_.tensors[ir_.graph_outputs[0]].name;
-    ptrOf_[graphInputTensorName] = netFunction->getArg(0);
-    ptrOf_[graphOutputTensorName] = netFunction->getArg(2);
+    ptrOf_[graphOutputTensorName] = netFunction->getArg(numInputs + 1);
 
     for (const Node& node : ir_.nodes) {
         switch (node.kind) {
@@ -45,6 +57,14 @@ void BuildLLVM::compileNet() {
             }
             case OpKind::ReduceMean: {
                 lowerReduceMean(node);
+                break;
+            }
+            case OpKind::Add: {
+                lowerAdd(node);
+                break;
+            }
+            case OpKind::Reshape: {
+                lowerReshape(node);
                 break;
             }
             default:
@@ -177,6 +197,68 @@ void BuildLLVM::lowerReduceMean(const Node& reduceMeanNode) {
     builder_.CreateStore(mean, dst);
 
     endLoop(outerLoopInfo);
+}
+
+void BuildLLVM::lowerAdd(const Node& addNode) {
+    if (addNode.inputs.size() != 2)
+        throw std::runtime_error("Add node " + addNode.name +
+                                 " needs exactly two inputs.");
+
+    TensorInfo& a = ir_.tensors[addNode.inputs[0]];
+    TensorInfo& b = ir_.tensors[addNode.inputs[1]];
+    TensorInfo& out = ir_.tensors[addNode.outputs[0]];
+    if (a.shape != b.shape)
+        throw std::runtime_error("Add node " + addNode.name +
+                                 ": inputs with different shapes are not "
+                                 "supported.");
+
+    int64_t numElements = 1;
+    for (int64_t i : out.shape) {
+        numElements *= i;
+    } 
+    Type* f32 = builder_.getFloatTy();
+
+    Value* aPtr = ptrOf_.at(a.name);
+    Value* bPtr = ptrOf_.at(b.name);
+    Value* outPtr = ptrOf_.at(out.name);
+
+    LoopInfo info = beginLoop(numElements, addNode.name);
+    Value* aSrc = builder_.CreateInBoundsGEP(f32, aPtr, info.phi, "a.src");
+    Value* bSrc = builder_.CreateInBoundsGEP(f32, bPtr, info.phi, "b.src");
+    Value* x = builder_.CreateLoad(f32, aSrc, "a");
+    Value* y = builder_.CreateLoad(f32, bSrc, "b");
+    Value* sum = builder_.CreateFAdd(x, y, "sum");
+    Value* dst = builder_.CreateInBoundsGEP(f32, outPtr, info.phi, "dst");
+    builder_.CreateStore(sum, dst);
+    endLoop(info);
+}
+
+void BuildLLVM::lowerReshape(const Node& reshapeNode) {
+    if (reshapeNode.inputs.size() != 2)
+        throw std::runtime_error("Reshape node " + reshapeNode.name +
+                                 " needs a data and a shape input.");
+
+    TensorInfo& in = ir_.tensors[reshapeNode.inputs[0]];
+    TensorInfo& out = ir_.tensors[reshapeNode.outputs[0]];
+
+    int64_t inElements = 1;
+    for (int64_t i : in.shape) inElements *= i;
+    int64_t outElements = 1;
+    for (int64_t i : out.shape) outElements *= i;
+    if (inElements != outElements)
+        throw std::runtime_error("Reshape node " + reshapeNode.name +
+                                 ": input and output sizes differ.");
+
+    Type* f32 = builder_.getFloatTy();
+    Value* inPtr = ptrOf_.at(in.name);
+    Value* outPtr = ptrOf_.at(out.name);
+
+    LoopInfo info = beginLoop(outElements, reshapeNode.name);
+    Value* src = builder_.CreateInBoundsGEP(f32, inPtr, info.phi, "src");
+    Value* x = builder_.CreateLoad(f32, src, "x");
+    Value* dst = builder_.CreateInBoundsGEP(f32, outPtr, info.phi, "dst");
+    builder_.CreateStore(x, dst);
+    endLoop(info);
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(
