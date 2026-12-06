@@ -5,6 +5,7 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/FileSystem.h>
@@ -75,11 +76,11 @@ LoopInfo BuildLLVM::beginLoop(int64_t n, StringRef name) {
 
     PHINode* phi = builder_.CreatePHI(builder_.getInt64Ty(), 2, name);
     phi->addIncoming(builder_.getInt64(0), preheader);
-    return {header, exit, phi, n, name.str()};
+    return {preheader, header, exit, phi, n, name.str()};
 }
 
 BasicBlock* BuildLLVM::endLoop(const LoopInfo& loopInfo) {
-    auto& [header, exit, phi, n, name] = loopInfo;
+    auto& [preheader, header, exit, phi, n, name] = loopInfo;
     Value* next = builder_.CreateAdd(phi, builder_.getInt64(1), name + ".next",
                                      true, true);
     Value* cond =
@@ -156,12 +157,26 @@ void BuildLLVM::lowerReduceMean(const Node& reduceMeanNode) {
     LoopInfo outerLoopInfo = beginLoop(c, reduceMeanNode.name + ".outer");
     Value* base = builder_.CreateMul(
         outerLoopInfo.phi, builder_.getInt64(h * w), "base", true, true);
-    LoopInfo innerLoopInfo = beginLoop(h * w, reduceMeanNode.name + "inner");
 
-    endLoop(innerLoopInfo);
+    LoopInfo innerLoopInfo = beginLoop(h * w, reduceMeanNode.name + ".inner");
+    PHINode* acc = builder_.CreatePHI(f32, 2, "acc");
+    acc->addIncoming(ConstantFP::get(f32, 0.0), innerLoopInfo.preheader);
+
+    Value* idx = builder_.CreateAdd(base, innerLoopInfo.phi, "idx", true, true);
+    Value* src = builder_.CreateInBoundsGEP(f32, inPtr, idx, "src");
+    Value* x = builder_.CreateLoad(f32, src, "x");
+    Value* sum = builder_.CreateFAdd(acc, x, "sum");
+
+    BasicBlock* innerLatch = endLoop(innerLoopInfo);
+
+    acc->addIncoming(sum, innerLatch);
+    Value* mean =
+        builder_.CreateFDiv(sum, ConstantFP::get(f32, double(h * w)), "mean");
+    Value* dst =
+        builder_.CreateInBoundsGEP(f32, outPtr, outerLoopInfo.phi, "dst");
+    builder_.CreateStore(mean, dst);
+
     endLoop(outerLoopInfo);
-
-    int test = 0;
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(

@@ -18,6 +18,7 @@
 using namespace llvm;
 
 struct LoopInfo {
+    BasicBlock* preheader;
     BasicBlock* header;
     BasicBlock* exit;
     PHINode* phi;
