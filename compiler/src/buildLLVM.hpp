@@ -38,6 +38,7 @@ class BuildLLVM {
     void dump(const std::string& path);
     void lowerRelu(const Node& reluNode);
     void lowerReduceMean(const Node& reduceMeanNode);
+    void lowerAdd(const Node& addNode);
 
    private:
     IR ir_;
@@ -45,6 +46,9 @@ class BuildLLVM {
     std::unique_ptr<Module> module_;
     IRBuilder<> builder_;
     std::unordered_map<std::string, Value*> ptrOf_;
+    Type* f32 = builder_.getFloatTy();
+
+    void createTransitions();
 
     LoopInfo beginLoop(int64_t n, StringRef name);
     BasicBlock* endLoop(const LoopInfo& loopInfo);

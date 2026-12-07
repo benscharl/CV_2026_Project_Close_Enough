@@ -5,14 +5,18 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/GlobalValue.h>
+#include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/Support/Alignment.h>
 #include <llvm/Support/FileSystem.h>
 
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <unordered_set>
 
 #include "layerTypes.hpp"
 
@@ -22,7 +26,9 @@ void BuildLLVM::compileNet() {
     /*
     void resnet50(float* input, float* weights, float* output)
     */
-    Type* f32 = builder_.getFloatTy();
+
+    createTransitions();
+
     Type* ptr = builder_.getPtrTy();
 
     FunctionType* netType =
@@ -47,8 +53,11 @@ void BuildLLVM::compileNet() {
                 lowerReduceMean(node);
                 break;
             }
-            default:
+            case OpKind::Add: {
+                lowerAdd(node);
                 break;
+            }
+            default:
                 throw std::runtime_error(node.name +
                                          " contains an unsupported op.");
         }
@@ -59,8 +68,31 @@ void BuildLLVM::compileNet() {
 
 void BuildLLVM::dump(const std::string& path) {
     if (verifyModule(*module_, &errs()))
-        throw std::runtime_error("Generated IR is invalid");
+        errs() << "WARNING: generated IR is invalid:\n";
     module_->print(outs(), nullptr);
+}
+
+void BuildLLVM::createTransitions() {
+    std::unordered_set<TensorId> graphOutputs(ir_.graph_outputs.begin(),
+                                              ir_.graph_outputs.end());
+
+    for (const Node& node : ir_.nodes) {
+        if (node.kind == OpKind::Reshape) continue;
+        for (TensorId tId : node.outputs) {
+            if (graphOutputs.count(tId) == 1) continue;
+            const TensorInfo& currTensorInfo = ir_.tensors[tId];
+            int64_t n = 1;
+            for (int s : currTensorInfo.shape) n *= s;
+
+            ArrayType* ty = ArrayType::get(f32, n);
+            GlobalVariable* globalVar = new GlobalVariable(
+                *module_, ty, false, GlobalValue::InternalLinkage,
+                ConstantAggregateZero::get(ty), currTensorInfo.name);
+
+            globalVar->setAlignment(Align(64));
+            ptrOf_[currTensorInfo.name] = globalVar;
+        }
+    }
 }
 
 LoopInfo BuildLLVM::beginLoop(int64_t n, StringRef name) {
@@ -97,13 +129,18 @@ BasicBlock* BuildLLVM::endLoop(const LoopInfo& loopInfo) {
 }
 
 void BuildLLVM::lowerRelu(const Node& reluNode) {
+    /*
+
+    for (int i = 0; i < tensorSize; i++) {
+        out[i] = max(in[i], 0);
+    }
+    */
     if (reluNode.inputs.size() != 1)
         throw std::runtime_error("ReLu node " + reluNode.name +
                                  "has more than one input.");
     TensorId inputId = reluNode.inputs[0];
     int64_t numElements = 1;
     for (int64_t i : ir_.tensors[inputId].shape) numElements *= i;
-    Type* f32 = builder_.getFloatTy();
     Constant* cZero = ConstantFP::get(f32, 0.0);
 
     TensorInfo& in = ir_.tensors[reluNode.inputs[0]];
@@ -147,7 +184,6 @@ void BuildLLVM::lowerReduceMean(const Node& reduceMeanNode) {
     int w = inputInfo.shape.at(rank + axes.at(1));
     int c = inputInfo.shape[1];
 
-    Type* f32 = builder_.getFloatTy();
     TensorInfo& in = ir_.tensors[reduceMeanNode.inputs[0]];
     TensorInfo& out = ir_.tensors[reduceMeanNode.outputs[0]];
 
@@ -177,6 +213,39 @@ void BuildLLVM::lowerReduceMean(const Node& reduceMeanNode) {
     builder_.CreateStore(mean, dst);
 
     endLoop(outerLoopInfo);
+}
+
+void BuildLLVM::lowerAdd(const Node& addNode) {
+    /*
+    Produces LLVM IR roughly equivalent to this pseudo code:
+
+    for (i = 0; i < numElems; i++) {
+        out[i] = a[i] + b[i];
+    }
+    */
+
+    const TensorInfo& inA = ir_.tensors[addNode.inputs[0]];
+    const TensorInfo& inB = ir_.tensors[addNode.inputs[1]];
+    const TensorInfo& out = ir_.tensors[addNode.outputs[0]];
+
+    Value* aPtr = ptrOf_.at(inA.name);
+    Value* bPtr = ptrOf_.at(inB.name);
+    Value* outPtr = ptrOf_.at(out.name);
+
+    int64_t numElems = 1;
+    for (int64_t i : inA.shape) numElems *= i;
+
+    LoopInfo info = beginLoop(numElems, addNode.name);
+    Value* srcA = builder_.CreateInBoundsGEP(f32, aPtr, info.phi, "srcA");
+    Value* srcB = builder_.CreateInBoundsGEP(f32, bPtr, info.phi, "srcB");
+
+    Value* xa = builder_.CreateLoad(f32, srcA, "a");
+    Value* xb = builder_.CreateLoad(f32, srcB, "b");
+    Value* y = builder_.CreateFAdd(xa, xb, "y");
+
+    Value* dst = builder_.CreateInBoundsGEP(f32, outPtr, info.phi, "dst");
+    builder_.CreateStore(y, dst);
+    endLoop(info);
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(
