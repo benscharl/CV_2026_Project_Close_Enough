@@ -8,7 +8,7 @@ from eval_function import (RESULTS_DIR, preprocess, preprocess_c, load_ground_tr
                            get_image_number, get_image_paths, get_result_name,
                            PyTorchModel, OnnxModel)
 # ----- Settings -----
-NUM_IMAGES = 1000  # set to None to use all 50000 images
+NUM_IMAGES = 5000  # set to None to use all 50000 images
 NUM_WARMUP = 5  # untimed runs before the real measurement starts
 NUM_THREADS = 1
 
@@ -77,10 +77,9 @@ for i in range(num_images):
         logits[name][i] = output
         times[name][i] = end - start
 
-    if (i + 1) % 100 == 0 or i + 1 == num_images:
+    if (i + 1) % 1000 == 0 or i + 1 == num_images:
         print("Processed", i + 1, "of", num_images, "images")
 
-print()
 for name in models:
     save_path = RESULTS_DIR / (get_result_name(name, CORRUPTION, SEVERITY) + ".npz")
     np.savez(save_path, logits=logits[name], labels=labels,
@@ -88,7 +87,4 @@ for name in models:
 
     top1 = np.mean(np.argmax(logits[name], axis=1) == labels) * 100
     mean_ms = np.mean(times[name]) * 1000
-    print("-" * 30)
-    print(name)
-    print("\ttop-1 accuracy:", round(top1, 2), "%")
-    print("\tmean time per image:", round(mean_ms, 1), "ms")
+    print("\t" + name + ":", round(top1, 2), "% top-1,", round(mean_ms, 1), "ms per image")

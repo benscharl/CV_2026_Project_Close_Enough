@@ -13,6 +13,8 @@ DEVKIT_DATA = ASSETS / "ILSVRC2012_devkit_t12" / "data"
 RESULTS_DIR = TESTS / "results"
 ONNX_MODEL = ASSETS / "resnet50.onnx"
 IMAGENET_C_DIR = ASSETS / "imagenet_c"
+CORRUPTIONS = ["contrast", "defocus_blur", "gaussian_noise"]
+SEVERITIES = [3, 5]
 
 
 preprocess = T.Compose([
