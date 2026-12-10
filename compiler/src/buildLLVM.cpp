@@ -57,9 +57,14 @@ void BuildLLVM::compileNet() {
                 lowerAdd(node);
                 break;
             }
+            case OpKind::MaxPool: {
+                lowerMaxPool(node);
+                break;
+            }
             default:
                 throw std::runtime_error(node.name +
                                          " contains an unsupported op.");
+                break;
         }
     }
 
@@ -246,6 +251,128 @@ void BuildLLVM::lowerAdd(const Node& addNode) {
     Value* dst = builder_.CreateInBoundsGEP(f32, outPtr, info.phi, "dst");
     builder_.CreateStore(y, dst);
     endLoop(info);
+}
+
+void BuildLLVM::lowerMaxPool(const Node& maxPoolNode) {
+    /*
+    Produces LLVM IR roughly equivalent to this pseudo code:
+
+    p = padding
+    k = kernel size
+    s = stride
+
+    for (c = 0; c < channels; c++) {
+        inChannelStart = c * (inHeight*inWidth)
+        outChannelStart = c * (outHeight*outWidth)
+
+        for (oh = 0; oh < outHeight; oh++) {
+            windowTopRow = oh * s - p
+            outRowStart = outChannel + oh * outWidth
+
+            for (ow = 0; ow < outWidth; ow++) {
+                windowLeftCol = ow * s - p
+                windowMax = minus infinity
+
+                for (kh = 0; kh < k; kh++) {
+                    inRow = windowTopRow + kh
+                    rowInBounds = inRow < H
+                    inRowStart = inChannelStart + inRow*W
+
+                    for (kw = 0; kw < k; kw++) {
+                        inCol = windowLeftCol + kw
+                        colInBounds = inCol < W
+                        inBounds = rowInBOunds boolAnd colInBoudns
+                        inIndex = inRowStart + inCol
+                        safeInINdex = inBounds ? inIndex : inChannelStart
+                        inValue = in[safeInIndex]
+                        candidate = inBounds ? inValue : minus infinity;
+                        windowMax = max(windowMax, candidate)
+                    }
+                }
+            outIndex = outRowStart + ow
+            out[outIndex] = windowMax
+            }
+        }
+    }
+    */
+    const TensorInfo& in = ir_.tensors[maxPoolNode.inputs[0]];
+    const TensorInfo& out = ir_.tensors[maxPoolNode.outputs[0]];
+    const PoolAttr& poolAttr = std::get<PoolAttr>(maxPoolNode.attrs);
+    const WindowAttr& windAttr = poolAttr.poolWindow;
+
+    const int64_t kernel = windAttr.kernelShape;
+    const int64_t stride = windAttr.strides;
+    const int64_t padding = windAttr.pads;
+
+    const int64_t C = in.shape[1];
+    const int64_t H = in.shape[2];
+    const int64_t W = in.shape[3];
+
+    const int64_t outHeight = out.shape[2];
+    const int64_t outWidth = out.shape[3];
+
+    Value* negInf = ConstantFP::getInfinity(f32, true);
+
+    Value* inPtr = ptrOf_.at(in.name);
+    Value* outPtr = ptrOf_.at(out.name);
+
+    LoopInfo cLoop = beginLoop(C, maxPoolNode.name + ".c");
+    Value* inChannelStart = builder_.CreateMul(
+        cLoop.phi, builder_.getInt64(H * W), "inChannelStart", true, true);
+    Value* outChannelStart =
+        builder_.CreateMul(cLoop.phi, builder_.getInt64(outHeight * outWidth),
+                           "outChannelStart", true, true);
+
+    LoopInfo ohLoop = beginLoop(outHeight, maxPoolNode.name + ".oh");
+    Value* windowTopRow = builder_.CreateSub(
+        builder_.CreateMul(ohLoop.phi, builder_.getInt64(stride)),
+        builder_.getInt64(padding), "windowTopRow");
+
+    Value* outRowStart = builder_.CreateAdd(
+        outChannelStart,
+        builder_.CreateMul(ohLoop.phi, builder_.getInt64(outWidth)),
+        "outRowStart");
+
+    LoopInfo owLoop = beginLoop(outWidth, maxPoolNode.name + ".ow");
+    Value* windowLeftCol = builder_.CreateSub(
+        builder_.CreateMul(owLoop.phi, builder_.getInt64(stride)),
+        builder_.getInt64(padding), "windowLeftCol");
+    Value* windowMax = negInf;
+
+    for (int64_t kh = 0; kh < kernel; kh++) {
+        Value* inRow =
+            builder_.CreateAdd(windowTopRow, builder_.getInt64(kh), "inRow");
+        Value* rowInBounds =
+            builder_.CreateICmpULT(inRow, builder_.getInt64(H), "rowInBounds");
+        Value* inRowStart = builder_.CreateAdd(
+            inChannelStart, builder_.CreateMul(inRow, builder_.getInt64(W)));
+
+        for (int64_t kw = 0; kw < kernel; kw++) {
+            Value* inCol = builder_.CreateAdd(windowLeftCol,
+                                              builder_.getInt64(kw), "inCol");
+            Value* colInBounds = builder_.CreateICmpULT(
+                inCol, builder_.getInt64(W), "colInBounds");
+            Value* inBounds =
+                builder_.CreateAnd(rowInBounds, colInBounds, "inBounds");
+            Value* inIndex = builder_.CreateAdd(inRowStart, inCol, "inIndex");
+            Value* safeInIndex = builder_.CreateSelect(
+                inBounds, inIndex, inChannelStart, "safeInINdex");
+            Value* inValue = builder_.CreateLoad(
+                f32, builder_.CreateInBoundsGEP(f32, inPtr, safeInIndex, "src"),
+                "inValue");
+            Value* candidate =
+                builder_.CreateSelect(inBounds, inValue, negInf, "candidate");
+            windowMax = builder_.CreateMaxNum(windowMax, candidate);
+        }
+    }
+
+    Value* outIndex = builder_.CreateAdd(outRowStart, owLoop.phi, "outIndex");
+    builder_.CreateStore(
+        windowMax, builder_.CreateInBoundsGEP(f32, outPtr, outIndex, "dst"));
+
+    endLoop(owLoop);
+    endLoop(ohLoop);
+    endLoop(cLoop);
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(
