@@ -25,8 +25,8 @@ struct PoolAttr {
 };
 
 struct GemmAttr {
-    int alpha;
-    int beta;
+    float alpha;
+    float beta;
     int transA;
     int transB;
 };
