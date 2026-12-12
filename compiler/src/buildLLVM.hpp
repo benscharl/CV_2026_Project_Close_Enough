@@ -36,10 +36,6 @@ class BuildLLVM {
 
     void compileNet();
     void dump(const std::string& path);
-    void lowerRelu(const Node& reluNode);
-    void lowerReduceMean(const Node& reduceMeanNode);
-    void lowerAdd(const Node& addNode);
-    void lowerMaxPool(const Node& maxPoolNode);
 
    private:
     IR ir_;
@@ -49,7 +45,17 @@ class BuildLLVM {
     std::unordered_map<std::string, Value*> ptrOf_;
     Type* f32 = builder_.getFloatTy();
 
+    void lowerRelu(const Node& reluNode);
+    void lowerReduceMean(const Node& reduceMeanNode);
+    void lowerAdd(const Node& addNode);
+    void lowerMaxPool(const Node& maxPoolNode);
+    void lowerConv(const Node& convNode);
+    void lowerReshape(const Node& reshapeNode);
+    void lowerGemm(const Node& gemmNode);
+
     void createTransitions();
+    void loadWeights();
+    void loadBias();
 
     LoopInfo beginLoop(int64_t n, StringRef name);
     BasicBlock* endLoop(const LoopInfo& loopInfo);

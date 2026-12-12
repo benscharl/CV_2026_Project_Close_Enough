@@ -1,5 +1,6 @@
 #include "buildLLVM.hpp"
 
+#include <llvm/ADT/ArrayRef.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constant.h>
 #include <llvm/IR/Constants.h>
@@ -43,6 +44,8 @@ void BuildLLVM::compileNet() {
     ptrOf_[graphInputTensorName] = netFunction->getArg(0);
     ptrOf_[graphOutputTensorName] = netFunction->getArg(2);
 
+    loadWeights();
+
     for (const Node& node : ir_.nodes) {
         switch (node.kind) {
             case OpKind::Relu: {
@@ -61,6 +64,18 @@ void BuildLLVM::compileNet() {
                 lowerMaxPool(node);
                 break;
             }
+            case OpKind::Conv: {
+                lowerConv(node);
+                break;
+            }
+            // case OpKind::Reshape: {
+            //     lowerReshape(node);
+            //     break;
+            // }
+            // case OpKind::Gemm: {
+            //     lowerGemm(node);
+            //     break;
+            // }
             default:
                 throw std::runtime_error(node.name +
                                          " contains an unsupported op.");
@@ -96,6 +111,30 @@ void BuildLLVM::createTransitions() {
 
             globalVar->setAlignment(Align(64));
             ptrOf_[currTensorInfo.name] = globalVar;
+        }
+    }
+}
+
+void BuildLLVM::loadWeights() {
+    for (const Node& node : ir_.nodes) {
+        if (node.kind != OpKind::Conv) continue;
+
+        for (int i = 1; i < node.inputs.size(); i++) {
+            const TensorInfo& tInfo = ir_.tensors[node.inputs[i]];
+            if (ptrOf_.count(tInfo.name) == 1) continue;
+
+            int64_t n = 1;
+            for (int64_t shape : tInfo.shape) n *= shape;
+
+            const float* weight =
+                reinterpret_cast<const float*>(tInfo.values.data());
+            Constant* init =
+                ConstantDataArray::get(*context_, ArrayRef<float>(weight, n));
+            GlobalVariable* globalVar = new GlobalVariable(
+                *module_, init->getType(), true, GlobalValue::PrivateLinkage,
+                init, tInfo.name);
+            globalVar->setAlignment(Align(64));
+            ptrOf_[tInfo.name] = globalVar;
         }
     }
 }
@@ -339,6 +378,8 @@ void BuildLLVM::lowerMaxPool(const Node& maxPoolNode) {
         builder_.getInt64(padding), "windowLeftCol");
     Value* windowMax = negInf;
 
+    // Unroll the kernel op to increase performance since it's only 3x3
+
     for (int64_t kh = 0; kh < kernel; kh++) {
         Value* inRow =
             builder_.CreateAdd(windowTopRow, builder_.getInt64(kh), "inRow");
@@ -373,6 +414,161 @@ void BuildLLVM::lowerMaxPool(const Node& maxPoolNode) {
     endLoop(owLoop);
     endLoop(ohLoop);
     endLoop(cLoop);
+}
+
+void BuildLLVM::lowerConv(const Node& convNode) {
+    /*
+    Produces LLVM IR roughly equivalent to this pseudo code:
+
+    p = padding
+    k = kernel size
+    s = stride
+
+    for (oc = 0; oc < outChannel; oc++) {
+        for (oh = 0; oh < outHeight; oh++) {
+            windowTopRow = oh * s - p
+            for (ow = 0; ow < outWidth; ow++) {
+                windowLeftCol = ow * s - p;
+                sum = bias[oc]
+
+                for (ic = 0; ic < inputChannel; ic++) {
+                    inChannelStart = ic * (H * W)
+                    wStart = (oc * IC + ic) * (k*k)
+
+                    for (kh = 0; kh < k; kh++) {
+                        inRow = windowTopRow + kh
+                        rowInBounds = inRow < H
+
+                        for (kw = 0; kw < k; kw++) {
+                            inCol = windowLeftCol + kw
+                            inBounds = rowInBOunds & (inCol < W)
+                            safeInIndex = inBOunds ? inChannelStart + inRow * W
+    + inCol : inChannelStart inValue = inBounds = in[safeInIndex] : 0 sum +=
+    inValue * Wt[wStart + kh*k + kw]
+                        }
+                    }
+                }
+                out[(oc * outHeight + oh) * outWidth + ow] = sum
+            }
+        }
+    }
+    */
+    const TensorInfo& in = ir_.tensors[convNode.inputs[0]];
+    const TensorInfo& out = ir_.tensors[convNode.outputs[0]];
+    const ConvAttr& convAttr = std::get<ConvAttr>(convNode.attrs);
+    const WindowAttr& windAttr = convAttr.convWindow;
+
+    const int64_t kernel = windAttr.kernelShape;
+    const int64_t stride = windAttr.strides;
+    const int64_t padding = windAttr.pads;
+
+    const int64_t IC = in.shape[1];
+    const int64_t H = in.shape[2];
+    const int64_t W = in.shape[3];
+
+    const int64_t outChannel = out.shape[1];
+    const int64_t outHeight = out.shape[2];
+    const int64_t outWidth = out.shape[3];
+
+    Value* inPtr = ptrOf_.at(in.name);
+    Value* outPtr = ptrOf_.at(out.name);
+    Value* weightPtr = ptrOf_.at(ir_.tensors[convNode.inputs[1]].name);
+    Value* biasPtr = ptrOf_.at(ir_.tensors[convNode.inputs[2]].name);
+
+    LoopInfo ocLoop = beginLoop(outChannel, convNode.name + ".oc");
+    LoopInfo ohLoop = beginLoop(outHeight, convNode.name + ".oh");
+    Value* windowTopRow = builder_.CreateSub(
+        builder_.CreateMul(ohLoop.phi, builder_.getInt64(stride)),
+        builder_.getInt64(padding), "windowTopRow");
+    LoopInfo owLoop = beginLoop(outWidth, convNode.name + ".ow");
+    Value* windowLeftCol = builder_.CreateSub(
+        builder_.CreateMul(owLoop.phi, builder_.getInt64(stride)),
+        builder_.getInt64(padding), "windowLeftCol");
+
+    Value* srcBias =
+        builder_.CreateInBoundsGEP(f32, biasPtr, ocLoop.phi, "srcBias");
+    Value* bias = builder_.CreateLoad(f32, srcBias, "bias");
+    BasicBlock* icPreheader = builder_.GetInsertBlock();
+
+    LoopInfo icLoop = beginLoop(IC, convNode.name + ".ic");
+    PHINode* sumPhi = builder_.CreatePHI(f32, 2, "sumPhi");
+    sumPhi->addIncoming(bias, icPreheader);
+    Value* sum = sumPhi;
+
+    Value* inChannelStart = builder_.CreateMul(
+        icLoop.phi,
+        builder_.CreateMul(builder_.getInt64(H), builder_.getInt64(W)),
+        "inChannelStart");
+    Value* wStartLeft = builder_.CreateAdd(
+        builder_.CreateMul(ocLoop.phi, builder_.getInt64(IC)), icLoop.phi);
+    Value* wStart =
+        builder_.CreateMul(wStartLeft,
+                           builder_.CreateMul(builder_.getInt64(kernel),
+                                              builder_.getInt64(kernel)),
+                           "wStart");
+
+    // Unroll the kernel to increase performance since they aren't larger than
+    // 7x7
+
+    for (int64_t kh = 0; kh < kernel; kh++) {
+        Value* inRow =
+            builder_.CreateAdd(windowTopRow, builder_.getInt64(kh), "inRow");
+        Value* rowInBounds =
+            builder_.CreateICmpULT(inRow, builder_.getInt64(H), "rowInBounds");
+
+        for (int64_t kw = 0; kw < kernel; kw++) {
+            Value* inCol = builder_.CreateAdd(windowLeftCol,
+                                              builder_.getInt64(kw), "inCol");
+            Value* inBounds = builder_.CreateAnd(
+                rowInBounds,
+                builder_.CreateICmpULT(inCol, builder_.getInt64(W)),
+                "inBounds");
+            Value* safeInIndex = builder_.CreateSelect(
+                inBounds,
+                builder_.CreateAdd(
+                    inChannelStart,
+                    builder_.CreateAdd(
+                        builder_.CreateMul(inRow, builder_.getInt64(W)),
+                        inCol)),
+                inChannelStart, "safeInIndex");
+            Value* srcIn =
+                builder_.CreateInBoundsGEP(f32, inPtr, safeInIndex, "srcIn");
+            Value* inValue =
+                builder_.CreateSelect(inBounds, builder_.CreateLoad(f32, srcIn),
+                                      ConstantFP::get(f32, 0.0), "inValue");
+
+            Value* wIndex = builder_.CreateAdd(
+                wStart,
+                builder_.CreateAdd(
+                    builder_.CreateMul(builder_.getInt64(kh),
+                                       builder_.getInt64(kernel)),
+                    builder_.getInt64(kw)),
+                "wIndex");
+
+            Value* srcWt =
+                builder_.CreateInBoundsGEP(f32, weightPtr, wIndex, "srcWt");
+            Value* wValue = builder_.CreateLoad(f32, srcWt, "wValue");
+
+            sum = builder_.CreateFAdd(
+                sum, builder_.CreateFMul(inValue, wValue, "prod"), "sum");
+        }
+    }
+    BasicBlock* icLatch = builder_.GetInsertBlock();
+    endLoop(icLoop);
+    sumPhi->addIncoming(sum, icLatch);
+
+    Value* outRow = builder_.CreateAdd(
+        builder_.CreateMul(ocLoop.phi, builder_.getInt64(outHeight)),
+        ohLoop.phi, "outRow");
+    Value* outIndex = builder_.CreateAdd(
+        builder_.CreateMul(outRow, builder_.getInt64(outWidth)), owLoop.phi,
+        "outIndex");
+    builder_.CreateStore(
+        sum, builder_.CreateInBoundsGEP(f32, outPtr, outIndex, "dst"));
+
+    endLoop(owLoop);
+    endLoop(ohLoop);
+    endLoop(ocLoop);
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(
