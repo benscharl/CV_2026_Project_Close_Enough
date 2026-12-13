@@ -20,6 +20,7 @@
 #include <unordered_set>
 
 #include "layerTypes.hpp"
+#include "llvm/Support/raw_ostream.h"
 
 using namespace llvm;
 
@@ -29,6 +30,7 @@ void BuildLLVM::compileNet() {
     */
 
     createTransitions();
+    loadWeights();
 
     Type* ptr = builder_.getPtrTy();
 
@@ -43,8 +45,6 @@ void BuildLLVM::compileNet() {
     std::string graphOutputTensorName = ir_.tensors[ir_.graph_outputs[0]].name;
     ptrOf_[graphInputTensorName] = netFunction->getArg(0);
     ptrOf_[graphOutputTensorName] = netFunction->getArg(2);
-
-    loadWeights();
 
     for (const Node& node : ir_.nodes) {
         switch (node.kind) {
@@ -68,14 +68,14 @@ void BuildLLVM::compileNet() {
                 lowerConv(node);
                 break;
             }
-            // case OpKind::Reshape: {
-            //     lowerReshape(node);
-            //     break;
-            // }
-            // case OpKind::Gemm: {
-            //     lowerGemm(node);
-            //     break;
-            // }
+            case OpKind::Reshape: {
+                lowerReshape(node);
+                break;
+            }
+            case OpKind::Gemm: {
+                lowerGemm(node);
+                break;
+            }
             default:
                 throw std::runtime_error(node.name +
                                          " contains an unsupported op.");
@@ -87,9 +87,19 @@ void BuildLLVM::compileNet() {
 }
 
 void BuildLLVM::dump(const std::string& path) {
-    if (verifyModule(*module_, &errs()))
+    if (verifyModule(*module_, &errs())) {
         errs() << "WARNING: generated IR is invalid:\n";
-    module_->print(outs(), nullptr);
+        return;
+    }
+    std::error_code EC;
+    raw_fd_ostream file(path, EC, sys::fs::OF_None);
+    if (EC) {
+        errs() << "Could not open file '" << path << "': " << EC.message()
+               << "\n";
+        return;
+    }
+
+    module_->print(file, nullptr);
 }
 
 void BuildLLVM::createTransitions() {
@@ -117,7 +127,7 @@ void BuildLLVM::createTransitions() {
 
 void BuildLLVM::loadWeights() {
     for (const Node& node : ir_.nodes) {
-        if (node.kind != OpKind::Conv) continue;
+        // if (node.kind != OpKind::Conv || node.kind != OpKind::Gemm) continue;
 
         for (int i = 1; i < node.inputs.size(); i++) {
             const TensorInfo& tInfo = ir_.tensors[node.inputs[i]];
@@ -569,6 +579,102 @@ void BuildLLVM::lowerConv(const Node& convNode) {
     endLoop(owLoop);
     endLoop(ohLoop);
     endLoop(ocLoop);
+}
+
+void BuildLLVM::lowerReshape(const Node& reshapeNode) {
+    const TensorInfo& in = ir_.tensors[reshapeNode.inputs[0]];
+    const TensorInfo& out = ir_.tensors[reshapeNode.outputs[0]];
+    ptrOf_[out.name] = ptrOf_.at(in.name);
+}
+
+void BuildLLVM::lowerGemm(const Node& gemmNode) {
+    /*
+    Produces LLVM IR roughly equivalent to this pseudo code:
+
+    for (sample = 0; sample < batchSize; sample++) {
+        featRowStart = sample * numFeatures
+        logitRowStart = sample * numClasses
+        for (cls = 0; cls < numClasses; cls++) {
+            weightRowStart = cls * numFeatures
+            dotProd = 0.0
+            for (feat = 0; feat < numFeatures; feat++) {
+                featValue = feat[featRowStart + feat]
+                weightValue = weights[weightRowStart + feat]
+                dotProd += featValue * weightValue
+            }
+            logits[logitRowStart + cls] = dotProd + bias[cls]
+        }
+    }
+    */
+    const TensorInfo& featInfo = ir_.tensors[gemmNode.inputs[0]];
+    const TensorInfo& weightInfo = ir_.tensors[gemmNode.inputs[1]];
+    const TensorInfo& biasInfo = ir_.tensors[gemmNode.inputs[2]];
+    const TensorInfo& logitInfo = ir_.tensors[gemmNode.outputs[0]];
+    const GemmAttr& gemmAttr = std::get<GemmAttr>(gemmNode.attrs);
+
+    if (gemmNode.inputs.size() != 3 || gemmAttr.transA != 0 ||
+        gemmAttr.transB != 1 || gemmAttr.alpha != 1.0f || gemmAttr.beta != 1.0f)
+        throw std::runtime_error(gemmNode.name +
+                                 ": only ResNet50's Gemm config supported.");
+
+    const int64_t batchSize =
+        gemmAttr.transA ? featInfo.shape[1] : featInfo.shape[0];
+    const int64_t numFeat =
+        gemmAttr.transA ? featInfo.shape[0] : featInfo.shape[1];
+    const int64_t numClasses =
+        gemmAttr.transB ? weightInfo.shape[0] : weightInfo.shape[1];
+
+    Value* featPtr = ptrOf_.at(featInfo.name);
+    Value* weightPtr = ptrOf_.at(weightInfo.name);
+    Value* logitPtr = ptrOf_.at(logitInfo.name);
+    Value* biasPtr = ptrOf_.at(biasInfo.name);
+
+    LoopInfo sampleLoop = beginLoop(batchSize, gemmNode.name + ".sample");
+    Value* featRowStart = builder_.CreateMul(
+        sampleLoop.phi, builder_.getInt64(numFeat), "featRowStart");
+    Value* logitRowStart = builder_.CreateMul(
+        sampleLoop.phi, builder_.getInt64(numClasses), "logitRowStart");
+
+    LoopInfo classLoop = beginLoop(numClasses, gemmNode.name + ".classes");
+    Value* weightRowStart = builder_.CreateMul(
+        classLoop.phi, builder_.getInt64(numFeat), "weightRowStart");
+
+    BasicBlock* featPreheader = builder_.GetInsertBlock();
+    LoopInfo featLoop = beginLoop(numFeat, gemmNode.name + ".features");
+    PHINode* dotProdPhi = builder_.CreatePHI(f32, 2, "dotProdPhi");
+    dotProdPhi->addIncoming(ConstantFP::get(f32, 0.0), featPreheader);
+    Value* featureIndex =
+        builder_.CreateAdd(featRowStart, featLoop.phi, "featureIndex");
+    Value* weightIndex =
+        builder_.CreateAdd(weightRowStart, featLoop.phi, "weightIndex");
+
+    Value* featValue = builder_.CreateLoad(
+        f32,
+        builder_.CreateInBoundsGEP(f32, featPtr, featureIndex, "srcFeature"),
+        "featureValue");
+    Value* weightValue = builder_.CreateLoad(
+        f32,
+        builder_.CreateInBoundsGEP(f32, weightPtr, weightIndex, "srcWeight"),
+        "weightValue");
+    Value* dotProd = builder_.CreateFAdd(
+        dotProdPhi, builder_.CreateFMul(featValue, weightValue), "dotProd");
+
+    BasicBlock* featLatch = builder_.GetInsertBlock();
+    endLoop(featLoop);
+    dotProdPhi->addIncoming(dotProd, featLatch);
+
+    Value* logitIdx =
+        builder_.CreateAdd(logitRowStart, classLoop.phi, "logitIdx");
+    Value* logit = dotProd;
+    Value* biasValue = builder_.CreateLoad(
+        f32, builder_.CreateInBoundsGEP(f32, biasPtr, classLoop.phi),
+        "biasValue");
+    logit = builder_.CreateFAdd(logit, biasValue, "logit");
+    builder_.CreateStore(
+        logit, builder_.CreateInBoundsGEP(f32, logitPtr, logitIdx, "dst"));
+
+    endLoop(classLoop);
+    endLoop(sampleLoop);
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(
