@@ -3,3 +3,4 @@
 */build-debug/*
 */build-release/*
 build/*
+.DS_Store
