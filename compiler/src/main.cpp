@@ -6,14 +6,20 @@
 #include "createCustomIR.hpp"
 
 int main(int argc, char** argv) {
-    const std::string filePath = argv[1];
+    if (argc != 3) {
+        std::cerr << "usage: " << argv[0] << " path_to_model"
+                  << " path_to_weights\n";
+        return 1;
+    }
+    const std::string modelPath = argv[1];
+    const std::string weightPath = argv[2];
 
     OnnxImporter importer;
-    IR ir = importer.importOnnxModel(filePath);
+    IR ir = importer.importOnnxModel(modelPath);
     BuildLLVM b(ir);
 
     b.compileNet();
-    b.dump("test.ll");
+    b.dump("test_resnet.ll");
 
     return 0;
 }
