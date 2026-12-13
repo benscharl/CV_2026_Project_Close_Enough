@@ -25,10 +25,6 @@ IR OnnxImporter::importOnnxModel(const std::string& modelPath) {
     ir_.nodes = extractNodes();
     ir_.graph_inputs = ir_.nodes.begin()->inputs;
     ir_.graph_outputs = ir_.nodes.back().outputs;
-    std::vector<std::byte> testValues = ir_.tensors[58].values;
-
-    std::vector<float> testRes(testValues.size() / sizeof(float));
-    std::memcpy(testRes.data(), testValues.data(), testValues.size());
 
     IRPrinter printer(ir_);
     printer.printOverview();
@@ -255,18 +251,18 @@ std::vector<Node> OnnxImporter::extractNodes() {
         } else if (nodeType == "Gemm") {
             ir_.overview.gemm++;
             irNode.kind = OpKind::Gemm;
-            GemmAttr attrs{0, 0, 0, 0};
-            for (const onnx::AttributeProto& attr : node.attribute()) {
-                const std::string& name = attr.name();
-                if (name == "beta")
-                    attrs.beta = attr.i();
-                else if (name == "transB")
-                    attrs.transB = attr.i();
-                else if (name == "alpha")
-                    attrs.alpha = attr.i();
-                else if (name == "transA")
-                    attrs.transA = attr.i();
-            }
+            GemmAttr attrs{1, 1, 0, 1};
+            // for (const onnx::AttributeProto& attr : node.attribute()) {
+            //     const std::string& name = attr.name();
+            //     if (name == "beta")
+            //         attrs.beta = attr.i();
+            //     else if (name == "transB")
+            //         attrs.transB = attr.i();
+            //     else if (name == "alpha")
+            //         attrs.alpha = attr.i();
+            //     else if (name == "transA")
+            //         attrs.transA = attr.i();
+            // }
             irNode.attrs = attrs;
         } else if (nodeType == "Relu") {
             ir_.overview.relu++;
