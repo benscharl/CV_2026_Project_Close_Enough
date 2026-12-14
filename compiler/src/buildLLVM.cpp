@@ -12,6 +12,7 @@
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/Alignment.h>
+#include <llvm/Support/Casting.h>
 #include <llvm/Support/FileSystem.h>
 
 #include <cstdint>
@@ -127,7 +128,7 @@ void BuildLLVM::createTransitions() {
 
 void BuildLLVM::loadWeights() {
     for (const Node& node : ir_.nodes) {
-        // if (node.kind != OpKind::Conv || node.kind != OpKind::Gemm) continue;
+        if (node.kind != OpKind::Conv && node.kind != OpKind::Gemm) continue;
 
         for (int i = 1; i < node.inputs.size(); i++) {
             const TensorInfo& tInfo = ir_.tensors[node.inputs[i]];
@@ -256,6 +257,7 @@ void BuildLLVM::lowerReduceMean(const Node& reduceMeanNode) {
     Value* src = builder_.CreateInBoundsGEP(f32, inPtr, idx, "src");
     Value* x = builder_.CreateLoad(f32, src, "x");
     Value* sum = builder_.CreateFAdd(acc, x, "sum");
+    reassocApprox(sum);
 
     BasicBlock* innerLatch = endLoop(innerLoopInfo);
 
@@ -561,6 +563,7 @@ void BuildLLVM::lowerConv(const Node& convNode) {
 
             sum = builder_.CreateFAdd(
                 sum, builder_.CreateFMul(inValue, wValue, "prod"), "sum");
+            reassocApprox(sum);
         }
     }
     BasicBlock* icLatch = builder_.GetInsertBlock();
@@ -658,6 +661,7 @@ void BuildLLVM::lowerGemm(const Node& gemmNode) {
         "weightValue");
     Value* dotProd = builder_.CreateFAdd(
         dotProdPhi, builder_.CreateFMul(featValue, weightValue), "dotProd");
+    reassocApprox(dotProd);
 
     BasicBlock* featLatch = builder_.GetInsertBlock();
     endLoop(featLoop);
@@ -675,6 +679,13 @@ void BuildLLVM::lowerGemm(const Node& gemmNode) {
 
     endLoop(classLoop);
     endLoop(sampleLoop);
+}
+
+void BuildLLVM::reassocApprox(Value* val) {
+    if (options_.resassoc) {
+        Instruction* inst = dyn_cast<Instruction>(val);
+        inst->setHasAllowReassoc(true);
+    }
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(

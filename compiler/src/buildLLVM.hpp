@@ -26,10 +26,15 @@ struct LoopInfo {
     std::string name;
 };
 
+struct CompileOption {
+    bool resassoc;
+};
+
 class BuildLLVM {
    public:
-    BuildLLVM(IR ir)
+    BuildLLVM(IR ir, CompileOption options)
         : ir_(ir),
+          options_(options),
           context_(std::make_unique<LLVMContext>()),
           module_(std::make_unique<Module>("AI Compiler", *context_)),
           builder_(*context_) {}
@@ -39,6 +44,7 @@ class BuildLLVM {
 
    private:
     IR ir_;
+    CompileOption options_;
     std::unique_ptr<LLVMContext> context_;
     std::unique_ptr<Module> module_;
     IRBuilder<> builder_;
@@ -56,6 +62,8 @@ class BuildLLVM {
     void createTransitions();
     void loadWeights();
     void loadBias();
+
+    void reassocApprox(Value* val);
 
     LoopInfo beginLoop(int64_t n, StringRef name);
     BasicBlock* endLoop(const LoopInfo& loopInfo);
