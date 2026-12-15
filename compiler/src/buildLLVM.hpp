@@ -1,6 +1,7 @@
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/IR/BasicBlock.h>
+#include <llvm/IR/FMF.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/LLVMContext.h>
@@ -28,6 +29,8 @@ struct LoopInfo {
 
 struct CompileOption {
     bool resassoc;
+    bool contract;
+    bool fuse;
 };
 
 class BuildLLVM {
@@ -37,7 +40,12 @@ class BuildLLVM {
           options_(options),
           context_(std::make_unique<LLVMContext>()),
           module_(std::make_unique<Module>("AI Compiler", *context_)),
-          builder_(*context_) {}
+          builder_(*context_) {
+        FastMathFlags fmf;
+        fmf.setAllowReassoc(options_.resassoc);
+        fmf.setAllowContract(options_.contract);
+        builder_.setFastMathFlags(fmf);
+    }
 
     void compileNet();
     void dump(const std::string& path);
@@ -55,15 +63,16 @@ class BuildLLVM {
     void lowerReduceMean(const Node& reduceMeanNode);
     void lowerAdd(const Node& addNode);
     void lowerMaxPool(const Node& maxPoolNode);
-    void lowerConv(const Node& convNode);
+    void lowerConv(const Node& convNode, const Node* add = nullptr,
+                   const Node* relu = nullptr);
     void lowerReshape(const Node& reshapeNode);
     void lowerGemm(const Node& gemmNode);
+
+    const Node* nextIf(size_t size, OpKind kind, TensorId tId);
 
     void createTransitions();
     void loadWeights();
     void loadBias();
-
-    void reassocApprox(Value* val);
 
     LoopInfo beginLoop(int64_t n, StringRef name);
     BasicBlock* endLoop(const LoopInfo& loopInfo);
