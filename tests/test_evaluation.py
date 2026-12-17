@@ -41,3 +41,11 @@ def test_top_k_correct():
     # image 1: label 2 is only the second best
     assert list(top_k_correct(logits, labels, 1)) == [True, False]
     assert list(top_k_correct(logits, labels, 2)) == [True, True]
+    
+def test_compiled_baseline_matches_onnx():
+    onnx_data = np.load(RESULTS_DIR / "onnx.npz")
+    compiled_data = np.load(RESULTS_DIR / "baseline.npz")
+    n = len(compiled_data["labels"])
+    assert np.array_equal(np.argmax(onnx_data["logits"][:n], axis=1),
+                          np.argmax(compiled_data["logits"], axis=1))
+    assert np.allclose(onnx_data["logits"][:n], compiled_data["logits"], rtol=1e-4, atol=1e-4)

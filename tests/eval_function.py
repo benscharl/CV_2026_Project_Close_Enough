@@ -5,6 +5,8 @@ import onnxruntime
 from scipy.io import loadmat
 from torchvision import transforms as T
 import numpy as np
+import ctypes
+import llvmlite.binding as llvm
 
 TESTS = Path(__file__).resolve().parent
 ASSETS = TESTS / "assets"
@@ -15,7 +17,28 @@ ONNX_MODEL = ASSETS / "resnet50.onnx"
 IMAGENET_C_DIR = ASSETS / "imagenet_c"
 CORRUPTIONS = ["contrast", "defocus_blur", "gaussian_noise"]
 SEVERITIES = [3, 5]
-
+COMPILED_DIR = TESTS.parent / "compiler" / "build" / "local"
+COMPILED_FUNCTION = "resnet50embedded"
+COMPILED_VARIANTS = {
+    "baseline":              "resnet_baseline.ll",
+    "reassoc":               "resnet_reassoc.ll",
+    "contract":              "resnet_contract.ll",
+    "fuse":                  "resnet_fuse.ll",
+    "reassoc_fuse":          "resnet_reassoc_fuse.ll",
+    "contract_fuse":         "resnet_contract_fuse.ll",
+    "reassoc_contract_fuse": "resnet_reassoc_contract_fuse.ll",
+}
+MODEL_DESCRIPTIONS = {
+    "pytorch":               "Reference: PyTorch (CPU)",
+    "onnx":                  "Reference: ONNX Runtime (CPU)",
+    "baseline":              "Our compiler, no approximation (strict IEEE float order)",
+    "reassoc":               "Approximation: float ops may be reordered (LLVM reassoc flag)",
+    "contract":              "Approximation: a*b+c may become one FMA (LLVM contract flag)",
+    "fuse":                  "Optimization (exact): Conv+Add+Relu fused into one loop",
+    "reassoc_fuse":          "reassoc + fuse",
+    "contract_fuse":         "contract + fuse",
+    "reassoc_contract_fuse": "reassoc + contract + fuse",
+}
 
 preprocess = T.Compose([
     T.Resize(256),
@@ -94,6 +117,34 @@ def get_result_name(model_name, corruption=None, severity=None):
         return model_name
     return model_name + "_" + corruption + "_" + str(severity)
 
+def create_execution_engine():
+    llvm.initialize_native_target()
+    llvm.initialize_native_asmprinter()
+
+    target = llvm.Target.from_default_triple()
+    
+    target_machine = target.create_target_machine(codemodel="large")
+    
+    backing_mod = llvm.parse_assembly("")
+    engine = llvm.create_mcjit_compiler(backing_mod, target_machine)
+    return engine, target_machine
+
+
+def optimize_module(mod, target_machine, speed_level=2):
+    pto = llvm.create_pipeline_tuning_options(speed_level=speed_level)
+    pass_builder = llvm.create_pass_builder(target_machine, pto)
+    pass_builder.getModulePassManager().run(mod, pass_builder)
+
+
+def compile_ir(engine, target_machine, llvm_ir):
+    mod = llvm.parse_assembly(llvm_ir)
+    mod.verify()
+    optimize_module(mod, target_machine)
+    engine.add_module(mod)
+    engine.finalize_object()
+    return mod
+
+
 #--------Model classes for evaluate.py --------
 
 # Every model class has the same method, so evaluate.py can treat all models the same way. To add a new model, add a new class.
@@ -120,6 +171,32 @@ class OnnxModel:
         output = self.session.run(None, {"input": input_array})[0]
         return output[0]
 
+class CompiledModel:
+    """
+    ResNet-50 compiled by our own compiler, loaded from a .ll file
+    """
+
+    def __init__(self, ll_path, function_name=COMPILED_FUNCTION):
+        with open(ll_path, "r") as f:
+            llvm_ir = f.read()
+
+        self.engine, target_machine = create_execution_engine()
+        self.mod = compile_ir(self.engine, target_machine, llvm_ir)
+
+        func_ptr = self.engine.get_function_address(function_name)
+        if func_ptr == 0:
+            raise ValueError(function_name + " not found in " + str(ll_path))
+
+        self.float_ptr = ctypes.POINTER(ctypes.c_float)
+        self.cfunc = ctypes.CFUNCTYPE(None, self.float_ptr, ctypes.c_void_p, self.float_ptr)(func_ptr)
+
+    def run(self, input_array):
+        """Input: 1x3x224x224 float32 array. Output: logits with shape (1000,)."""
+        data = np.ascontiguousarray(input_array, dtype=np.float32)
+        output = np.empty(1000, dtype=np.float32)
+        self.cfunc(data.ctypes.data_as(self.float_ptr), None, output.ctypes.data_as(self.float_ptr))
+        return output
+
 #--------For visualization --------
 def load_results(model_names):
     results = {}
@@ -134,6 +211,11 @@ def load_results(model_names):
                 "times": data["times"],
                 "image_names": data["image_names"],
             }
+    if results:
+        n = min(len(r["labels"]) for r in results.values())
+        for r in results.values():
+            for key in r:
+                r[key] = r[key][:n]
     return results
 
 

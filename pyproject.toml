@@ -3,6 +3,7 @@ name = "cv-2026-project-close-enough"
 version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
+    "llvmlite>=0.50.0",
     "matplotlib>=3.11.2",
     "numpy>=2.5.4",
     "onnx>=1.23.2",

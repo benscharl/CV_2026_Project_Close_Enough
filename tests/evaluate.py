@@ -6,21 +6,35 @@ from PIL import Image
 
 from eval_function import (RESULTS_DIR, preprocess, preprocess_c, load_ground_truth,
                            get_image_number, get_image_paths, get_result_name,
-                           PyTorchModel, OnnxModel)
+                           PyTorchModel, OnnxModel, CompiledModel,
+                           COMPILED_DIR, COMPILED_VARIANTS)
 # ----- Settings -----
-NUM_IMAGES = 5000  # set to None to use all 50000 images
+NUM_IMAGES = 500  # set to None to use all 50000 images
 NUM_WARMUP = 5  # untimed runs before the real measurement starts
 NUM_THREADS = 1
+MODEL_NAMES = ["pytorch", "onnx"]
 
 # Which images to use, given on the command line:
 #   python tests/evaluate.py              -> clean images
 #   python tests/evaluate.py contrast 3   -> ImageNet-C, contrast, severity 3
-if len(sys.argv) == 3:
-    CORRUPTION = sys.argv[1]
-    SEVERITY = int(sys.argv[2])
+positional = []
+for arg in sys.argv[1:]:
+    if arg.startswith("--models="):
+        MODEL_NAMES = arg.split("=", 1)[1].split(",")
+    elif arg.startswith("--num-images="):
+        NUM_IMAGES = int(arg.split("=", 1)[1])
+    else:
+        positional.append(arg)
+
+if len(positional) == 2:
+    CORRUPTION = positional[0]
+    SEVERITY = int(positional[1])
 else:
     CORRUPTION = None
     SEVERITY = None
+
+if sum(1 for name in MODEL_NAMES if name in COMPILED_VARIANTS) > 1:
+    sys.exit("Only one compiled model per run.")
 
 if CORRUPTION is None:
     transform = preprocess
@@ -30,10 +44,16 @@ else:
 RESULTS_DIR.mkdir(exist_ok=True)
 
 # ----- Models -----
-models = {
-    "pytorch": PyTorchModel(NUM_THREADS),
-    "onnx": OnnxModel(NUM_THREADS),
-}
+models = {}
+for name in MODEL_NAMES:
+    if name == "pytorch":
+        models[name] = PyTorchModel(NUM_THREADS)
+    elif name == "onnx":
+        models[name] = OnnxModel(NUM_THREADS)
+    elif name in COMPILED_VARIANTS:
+        models[name] = CompiledModel(COMPILED_DIR / COMPILED_VARIANTS[name])
+    else:
+        sys.exit("unknown model: " + name)
 
 # ----- Images and labels -----
 image_paths = get_image_paths(CORRUPTION, SEVERITY)
@@ -77,7 +97,7 @@ for i in range(num_images):
         logits[name][i] = output
         times[name][i] = end - start
 
-    if (i + 1) % 1000 == 0 or i + 1 == num_images:
+    if (i + 1) % 100 == 0 or i + 1 == num_images:
         print("Processed", i + 1, "of", num_images, "images")
 
 for name in models:
