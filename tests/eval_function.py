@@ -123,7 +123,10 @@ def create_execution_engine():
 
     target = llvm.Target.from_default_triple()
     
-    target_machine = target.create_target_machine(codemodel="large")
+    target_machine = target.create_target_machine(
+        cpu=llvm.get_host_cpu_name(),
+        features=llvm.get_host_cpu_features().flatten(),
+        codemodel="large")
     
     backing_mod = llvm.parse_assembly("")
     engine = llvm.create_mcjit_compiler(backing_mod, target_machine)
