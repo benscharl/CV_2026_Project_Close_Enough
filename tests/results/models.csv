@@ -1,0 +1,10 @@
+model,description
+pytorch,Reference: PyTorch (CPU)
+onnx,Reference: ONNX Runtime (CPU)
+baseline,"Our compiler, no approximation (strict IEEE float order)"
+reassoc,Approximation: float ops may be reordered (LLVM reassoc flag)
+contract,Approximation: a*b+c may become one FMA (LLVM contract flag)
+fuse,Optimization (exact): Conv+Add+Relu fused into one loop
+reassoc_fuse,reassoc + fuse
+contract_fuse,contract + fuse
+reassoc_contract_fuse,reassoc + contract + fuse
