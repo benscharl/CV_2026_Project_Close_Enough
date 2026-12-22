@@ -11,19 +11,23 @@
 static llvm::cl::opt<std::string> ModelPath("modelPath", llvm::cl::init(""));
 
 static llvm::cl::opt<bool> Reassoc("reassoc", llvm::cl::init(false));
+static llvm::cl::opt<bool> Contract("contract", llvm::cl::init(false));
+static llvm::cl::opt<bool> Fuse("fuse", llvm::cl::init(false));
 
 int main(int argc, char** argv) {
     llvm::cl::ParseCommandLineOptions(argc, argv);
 
     CompileOption compileOptions;
     compileOptions.resassoc = Reassoc;
+    compileOptions.contract = Contract;
+    compileOptions.fuse = Fuse;
 
     OnnxImporter importer;
     IR ir = importer.importOnnxModel(ModelPath);
     BuildLLVM b(ir, compileOptions);
 
     b.compileNet();
-    b.dump("test_resnet2.ll");
+    b.dump("resnet_contract_fuse.ll");
 
     return 0;
 }

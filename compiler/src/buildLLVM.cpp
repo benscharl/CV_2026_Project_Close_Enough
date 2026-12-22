@@ -15,6 +15,7 @@
 #include <llvm/Support/Casting.h>
 #include <llvm/Support/FileSystem.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -47,8 +48,25 @@ void BuildLLVM::compileNet() {
     ptrOf_[graphInputTensorName] = netFunction->getArg(0);
     ptrOf_[graphOutputTensorName] = netFunction->getArg(2);
 
-    for (const Node& node : ir_.nodes) {
+    for (int i = 0; i < ir_.nodes.size(); i++) {
+        const Node& node = ir_.nodes[i];
         switch (node.kind) {
+            case OpKind::Conv: {
+                const Node* add = nullptr;
+                const Node* relu = nullptr;
+                if (options_.fuse) {
+                    TensorId currId = node.outputs[0];
+                    add = nextIf(i, OpKind::Add, currId);
+                    if (add) {
+                        currId = add->outputs[0];
+                        ++i;
+                    }
+                    relu = nextIf(i, OpKind::Relu, currId);
+                    if (relu) ++i;
+                }
+                lowerConv(node, add, relu);
+                break;
+            }
             case OpKind::Relu: {
                 lowerRelu(node);
                 break;
@@ -63,10 +81,6 @@ void BuildLLVM::compileNet() {
             }
             case OpKind::MaxPool: {
                 lowerMaxPool(node);
-                break;
-            }
-            case OpKind::Conv: {
-                lowerConv(node);
                 break;
             }
             case OpKind::Reshape: {
@@ -257,8 +271,6 @@ void BuildLLVM::lowerReduceMean(const Node& reduceMeanNode) {
     Value* src = builder_.CreateInBoundsGEP(f32, inPtr, idx, "src");
     Value* x = builder_.CreateLoad(f32, src, "x");
     Value* sum = builder_.CreateFAdd(acc, x, "sum");
-    reassocApprox(sum);
-
     BasicBlock* innerLatch = endLoop(innerLoopInfo);
 
     acc->addIncoming(sum, innerLatch);
@@ -428,7 +440,8 @@ void BuildLLVM::lowerMaxPool(const Node& maxPoolNode) {
     endLoop(cLoop);
 }
 
-void BuildLLVM::lowerConv(const Node& convNode) {
+void BuildLLVM::lowerConv(const Node& convNode, const Node* add,
+                          const Node* relu) {
     /*
     Produces LLVM IR roughly equivalent to this pseudo code:
 
@@ -483,7 +496,17 @@ void BuildLLVM::lowerConv(const Node& convNode) {
     const int64_t outWidth = out.shape[3];
 
     Value* inPtr = ptrOf_.at(in.name);
-    Value* outPtr = ptrOf_.at(out.name);
+
+    TensorId outId;
+
+    if (relu)
+        outId = relu->outputs[0];
+    else if (add)
+        outId = add->outputs[0];
+    else
+        outId = convNode.outputs[0];
+
+    Value* outPtr = ptrOf_.at(ir_.tensors[outId].name);
     Value* weightPtr = ptrOf_.at(ir_.tensors[convNode.inputs[1]].name);
     Value* biasPtr = ptrOf_.at(ir_.tensors[convNode.inputs[2]].name);
 
@@ -563,7 +586,6 @@ void BuildLLVM::lowerConv(const Node& convNode) {
 
             sum = builder_.CreateFAdd(
                 sum, builder_.CreateFMul(inValue, wValue, "prod"), "sum");
-            reassocApprox(sum);
         }
     }
     BasicBlock* icLatch = builder_.GetInsertBlock();
@@ -576,8 +598,26 @@ void BuildLLVM::lowerConv(const Node& convNode) {
     Value* outIndex = builder_.CreateAdd(
         builder_.CreateMul(outRow, builder_.getInt64(outWidth)), owLoop.phi,
         "outIndex");
+
+    Value* result = sum;
+    if (add) {
+        TensorId conv = convNode.outputs[0];
+        TensorId other;
+        if (add->inputs[0] == conv)
+            other = add->inputs[1];
+        else
+            other = add->inputs[0];
+
+        Value* resPtr = ptrOf_.at(ir_.tensors[other].name);
+        Value* res = builder_.CreateLoad(
+            f32, builder_.CreateInBoundsGEP(f32, resPtr, outIndex), "residual");
+        result = builder_.CreateFAdd(result, res, "addRes");
+    }
+
+    if (relu) result = builder_.CreateMaxNum(result, ConstantFP::get(f32, 0.0));
+
     builder_.CreateStore(
-        sum, builder_.CreateInBoundsGEP(f32, outPtr, outIndex, "dst"));
+        result, builder_.CreateInBoundsGEP(f32, outPtr, outIndex, "dst"));
 
     endLoop(owLoop);
     endLoop(ohLoop);
@@ -661,7 +701,6 @@ void BuildLLVM::lowerGemm(const Node& gemmNode) {
         "weightValue");
     Value* dotProd = builder_.CreateFAdd(
         dotProdPhi, builder_.CreateFMul(featValue, weightValue), "dotProd");
-    reassocApprox(dotProd);
 
     BasicBlock* featLatch = builder_.GetInsertBlock();
     endLoop(featLoop);
@@ -681,11 +720,21 @@ void BuildLLVM::lowerGemm(const Node& gemmNode) {
     endLoop(sampleLoop);
 }
 
-void BuildLLVM::reassocApprox(Value* val) {
-    if (options_.resassoc) {
-        Instruction* inst = dyn_cast<Instruction>(val);
-        inst->setHasAllowReassoc(true);
+const Node* BuildLLVM::nextIf(size_t pos, OpKind kind, TensorId tId) {
+    if (pos + 1 >= ir_.nodes.size()) return nullptr;
+    const Node& node = ir_.nodes[pos + 1];
+    if (node.kind != kind) return nullptr;
+    if (std::find(node.inputs.begin(), node.inputs.end(), tId) ==
+        node.inputs.end())
+        return nullptr;
+
+    int uses =
+        std::count(ir_.graph_outputs.begin(), ir_.graph_outputs.end(), tId);
+    for (const Node& n : ir_.nodes) {
+        uses += std::count(n.inputs.begin(), n.inputs.end(), tId);
     }
+    if (uses == 1) return &node;
+    return nullptr;
 }
 
 std::vector<int64_t> BuildLLVM::getInitIntValues(
