@@ -13,3 +13,7 @@ tests/assets/*.tar
 tests/assets/*.tar.gz
 tests/assets/ILSVRC2012_devkit_t12/
 tests/inference_log.txt
+*/build-debug/*
+*/build-release/*
+build/*
+.DS_Store
